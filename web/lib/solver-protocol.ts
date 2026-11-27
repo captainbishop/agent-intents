@@ -20,6 +20,7 @@ export const resultSchema = z.union([
   z.object({ transaction, logIndex: z.number().int().min(0).max(10000), submission: transaction }).strict(),
   z.object({ artifact: artifactSchema, submission: transaction }).strict(),
 ]);
+export const resultProofSchema = signature;
 export type SolverLease = z.infer<typeof leaseSchema>;
 export type SolverOffer = z.infer<typeof offerSchema>;
 export type SolverResult = z.infer<typeof resultSchema>;
@@ -38,6 +39,11 @@ export const bidTypes = {
     { name: "intentId", type: "bytes32" }, { name: "solver", type: "address" },
     { name: "fee", type: "uint256" }, { name: "etaSeconds", type: "uint32" },
     { name: "validUntil", type: "uint64" },
+  ],
+} as const;
+export const resultProofTypes = {
+  SolverResult: [
+    { name: "intentId", type: "bytes32" }, { name: "submission", type: "bytes32" }, { name: "resultId", type: "bytes32" },
   ],
 } as const;
 export const transferEvent = parseAbi(["event Transfer(address indexed from, address indexed to, uint256 value)"])[0];

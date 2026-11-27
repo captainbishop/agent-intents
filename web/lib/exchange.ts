@@ -5,7 +5,7 @@ import type { Address, ContractFunctionArgs, Hex, LocalAccount, PublicClient, Tr
 import { RevertedTransaction, escrowAbi, evidenceTypes, intentTypes } from "./contracts.ts";
 import type { startChain } from "../../test/fixtures/chain.ts";
 import type { connectLiveChain } from "./live-chain.ts";
-import { bidTypes, feedTypes, identifyPayment, leaseTypes, matchesOpenedReceipt, seconds, transferEvent } from "./solver-protocol.ts";
+import { bidTypes, feedTypes, identifyPayment, leaseTypes, matchesOpenedReceipt, resultProofTypes, seconds, transferEvent } from "./solver-protocol.ts";
 import type { SolverLease, SolverOffer, SolverResult } from "./solver-protocol.ts";
 import { rankOffers, selectionModes, weights } from "./selection.ts";
 import type { Selection, TrackRecord } from "./selection.ts";
@@ -365,11 +365,14 @@ export function createExchange(chain: Chain, bidWindowMs: number, restored?: Exc
     }
   }
 
-  async function result(id: Hex, submission: SolverResult) {
+  async function result(id: Hex, submission: SolverResult, proof?: Hex) {
     const job = jobs.get(id);
     if (!job?.winner) return false;
     const resultId = "artifact" in submission ? identifyArtifact(id, submission.artifact) :
       identifyPayment(submission.transaction, submission.logIndex);
+    if (proof && !await verifyTypedData({ address: job.winner.solver, domain: chain.domain, types: resultProofTypes,
+      primaryType: "SolverResult", message: { intentId: id, submission: submission.submission, resultId }, signature: proof,
+    }).catch(() => false)) return false;
     const matches = () => job.evidence?.submission === submission.submission && job.evidence.resultId === resultId;
     if (job.settlement || job.status === "awaiting_review") return matches();
     if (job.deadline <= seconds()) return false;

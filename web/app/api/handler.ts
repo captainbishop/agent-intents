@@ -5,7 +5,7 @@ import { getAddress } from "viem";
 import type { Hex } from "viem";
 import { DuplicateRequest, NoAvailableSolver } from "../../lib/exchange.ts";
 import type { Chain, createExchange } from "../../lib/exchange.ts";
-import { feedProofSchema, leaseSchema, offerSchema, resultSchema } from "../../lib/solver-protocol.ts";
+import { feedProofSchema, leaseSchema, offerSchema, resultProofSchema, resultSchema } from "../../lib/solver-protocol.ts";
 import { selectionModes } from "../../lib/selection.ts";
 import { extractCapability, invoice, invoiceCapability, sampleWork, scenarioSchema, validWork, workRequestSchema } from "../../lib/work.ts";
 import { catalog, categoryList, defaultChecklist } from "../../lib/catalog.ts";
@@ -53,12 +53,13 @@ type Workspace = {
   exchange: ReturnType<typeof createExchange>;
   live: boolean;
   testFixtures: boolean;
+  providersOnly?: boolean;
   access?: Buffer;
   sessionId?: string;
   assetBody: Record<(typeof assets)[keyof typeof assets][0], Buffer>;
 };
 
-export function workspaceHandler({ chain, exchange, live, testFixtures, access, sessionId, assetBody }: Workspace): RequestListener {
+export function workspaceHandler({ chain, exchange, live, testFixtures, providersOnly = false, access, sessionId, assetBody }: Workspace): RequestListener {
   const testnet = chain.processorSource === "xlayer-testnet";
   const deployment = live ? (testnet ? chain.domain.chainId + "." : "") + chain.escrow + "." + chain.buyer.address : undefined;
   return async (request, response) => {
@@ -79,6 +80,7 @@ export function workspaceHandler({ chain, exchange, live, testFixtures, access, 
     const method = request.method;
     const workerRoute = (method === "GET" && (path === "/api/catalog" || /^\/api\/solvers\/0x[\da-f]{40}\/jobs$/i.test(path))) ||
       (method === "POST" && (path === "/api/solvers" || /^\/api\/intents\/0x[\da-f]{64}\/(?:bids|results)$/.test(path)));
+    if (providersOnly && !workerRoute) return json(response, 404, { error: "Provider route unavailable." });
     if (access && !workerRoute) {
       const presented = Buffer.from(request.headers.authorization ?? "");
       if (presented.length !== access.length || !timingSafeEqual(access, presented)) {
@@ -101,11 +103,13 @@ export function workspaceHandler({ chain, exchange, live, testFixtures, access, 
 
     try {
       if (method === "GET" && path === "/api/catalog") {
+        const providerCatalog = { testFixtures, chainId: chain.domain.chainId, escrow: chain.escrow, token: chain.token };
+        if (providersOnly) return json(response, 200, providerCatalog);
         return json(response, 200, {
-          testFixtures, tokenSymbol: "tokenSymbol" in chain ? chain.tokenSymbol : "dUSD",
-          eligible: exchange.eligible, chainId: chain.domain.chainId, escrow: chain.escrow,
+          ...providerCatalog, tokenSymbol: "tokenSymbol" in chain ? chain.tokenSymbol : "dUSD",
+          eligible: exchange.eligible,
           processor: chain.processor, circuitId: chain.circuitId.toString(), gates: chain.policy.gates, netlistHash: chain.policy.hash,
-          processorSource: chain.processorSource, token: chain.token,
+          processorSource: chain.processorSource,
           ...("rpcUrl" in chain ? { rpcUrl: chain.rpcUrl, publication: chain.publication, forkBlock: chain.forkBlock?.toString() } : {}),
           ...(testFixtures ? { invoice, capability: invoiceCapability, samples: sampleWork, defaultChecklist, savesOnShutdown: Boolean(sessionId) } : {}),
           availability: exchange.availability,
@@ -177,9 +181,11 @@ export function workspaceHandler({ chain, exchange, live, testFixtures, access, 
           return json(response, 200, { received: true });
         }
         if (method === "POST" && match[2] === "results") {
+          const proof = resultProofSchema.safeParse(request.headers["x-solver-result-proof"]);
+          if (providersOnly && !proof.success) return json(response, 403, { error: "Provide the winning solver's result signature." });
           const evidence = resultSchema.safeParse(await readJson(request).catch(() => undefined));
           if (!evidence.success) return json(response, 400, { error: "Provide the submission transaction and a valid result." });
-          if (!await exchange.result(id, evidence.data)) return json(response, 409, { error: "Evidence does not match an awarded submission." });
+          if (!await exchange.result(id, evidence.data, proof.data)) return json(response, 409, { error: "Evidence does not match an awarded submission." });
           return json(response, 200, { received: true });
         }
         if (method === "POST" && match[2] === "refund") {

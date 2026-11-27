@@ -52,6 +52,86 @@ test("a live operator request is scoped to the deployment it opened", async () =
   }
 });
 
+test("the provider listener accepts signed leases and keeps operator routes private", async () => {
+  const chain = await startChain();
+  const [provider, unapproved] = chain.solvers;
+  const exchange = createExchange(chain, 2500, undefined, { allowlist: { [provider.address]: [extractCapability] }, save() {} });
+  const assetBody = { "index.html": Buffer.from("private workspace"), "globals.css": Buffer.alloc(0), "app.js": Buffer.alloc(0) };
+  const authorization = "Basic " + Buffer.from("operator:local-test").toString("base64");
+  const server = createServer(workspaceHandler({ chain, exchange, live: true, testFixtures: false,
+    access: Buffer.from(authorization), assetBody, providersOnly: true }));
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    const url = "http://127.0.0.1:" + address.port;
+    const catalog = await fetch(url + "/api/catalog").then((response) => response.json());
+    assert.deepEqual(catalog, { testFixtures: false, chainId: chain.domain.chainId, escrow: chain.escrow, token: chain.token });
+    const headers = { Authorization: authorization };
+    const job = "0x" + "a".repeat(64);
+    for (const path of ["/", "/app.js", "/api/agents", "/api/jobs", "/api/intents/" + job, "/api/intents/" + job + "/review"]) {
+      assert.equal((await fetch(url + path, { headers })).status, 404, path);
+    }
+    for (const path of ["/api/route", "/api/intents", "/api/intents/" + job + "/review", "/api/intents/" + job + "/refund"]) {
+      assert.equal((await fetch(url + path, { method: "POST", headers })).status, 404, path);
+    }
+    for (const [account, expectedStatus] of [[unapproved, 403], [provider, 200]] as const) {
+      const validUntil = seconds() + 45;
+      const lease = { solver: account.address, capability: extractCapability, name: "Provider", validUntil };
+      const signature = await account.signTypedData({ domain: chain.domain, types: leaseTypes, primaryType: "SolverLease",
+        message: { ...lease, validUntil: BigInt(validUntil) } });
+      const joined = await fetch(url + "/api/solvers", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...lease, signature }) });
+      assert.equal(joined.status, expectedStatus);
+    }
+    const feed = url + "/api/solvers/" + provider.address + "/jobs";
+    assert.equal((await fetch(feed)).status, 403);
+    const validUntil = seconds() + 45;
+    const signature = await provider.signTypedData({ domain: chain.domain, types: feedTypes, primaryType: "SolverFeed",
+      message: { solver: provider.address, validUntil: BigInt(validUntil) } });
+    const signed = await fetch(feed, { headers: { "X-Solver-Expires": String(validUntil), "X-Solver-Proof": signature } });
+    assert.equal(signed.status, 200);
+    assert.deepEqual(await signed.json(), []);
+
+    const work = { capability: extractCapability, document: "Project: Haven\nRelease: 9.1\nOwner: Folake" } as const;
+    const { id } = await exchange.create(work, "3.00", 3, "balanced");
+    const offer = { solver: provider.address, fee: 1_000_000n, etaSeconds: 10, validUntil: exchange.get(id)!.deadline };
+    const offerSignature = await provider.signTypedData({ domain: chain.domain, types: bidTypes, primaryType: "Bid",
+      message: { ...offer, intentId: id, validUntil: BigInt(offer.validUntil) } });
+    const bid = await fetch(url + "/api/intents/" + id + "/bids", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...offer, fee: String(offer.fee), signature: offerSignature }) });
+    assert.equal(bid.status, 200);
+    for (let attempt = 0; !exchange.get(id)?.award; attempt++) {
+      assert.ok(attempt < 60, "The provider did not receive an award.");
+      await wait(100);
+    }
+    const artifact = { kind: "fields", fields: { project: "Haven", release: "9.1", owner: "Folake" } } as const;
+    const resultId = identifyArtifact(id, artifact);
+    const receipt = await chain.write(provider, chain.escrow, submitAbi, "submit", [id, resultId]);
+    const submission = receipt.transactionHash;
+    const publish = (proof?: string) => fetch(url + "/api/intents/" + id + "/results", {
+      method: "POST", headers: { "Content-Type": "application/json", ...(proof ? { "X-Solver-Result-Proof": proof } : {}) },
+      body: JSON.stringify({ artifact, submission }),
+    });
+    assert.equal((await publish()).status, 403, "Unsigned results must be rejected.");
+    const types = { SolverResult: [
+      { name: "intentId", type: "bytes32" }, { name: "submission", type: "bytes32" }, { name: "resultId", type: "bytes32" },
+    ] } as const;
+    const proof = (account: typeof provider) => account.signTypedData({ domain: chain.domain, types, primaryType: "SolverResult",
+      message: { intentId: id, submission, resultId } });
+    assert.equal((await publish(await proof(unapproved))).status, 409);
+    assert.equal((await publish(await proof(provider))).status, 200);
+    assert.equal(exchange.get(id)?.status, "paid");
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await exchange.stop();
+    chain.stop();
+  }
+});
+
 test("restart can fund the same approved handoff after an interrupted opening", async () => {
   const ledger = await startChain();
   const [extractor, writer] = ledger.solvers;

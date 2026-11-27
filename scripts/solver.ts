@@ -9,7 +9,7 @@ import {
 } from "viem";
 import type { Address, Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { bidTypes, feedTypes, identifyPayment, leaseTypes, matchesOpenedReceipt, seconds, submitAbi, submittedEvent, transferEvent } from "../web/lib/solver-protocol.ts";
+import { bidTypes, feedTypes, identifyPayment, leaseTypes, matchesOpenedReceipt, resultProofTypes, seconds, submitAbi, submittedEvent, transferEvent } from "../web/lib/solver-protocol.ts";
 import type { SolverResult } from "../web/lib/solver-protocol.ts";
 import { acceptsArtifact, artifactSchema, capabilitySchema, extractCapability, identifyArtifact, invoiceCapability, requiredReview, solveArtifact, workCommitment } from "../web/lib/work.ts";
 import type { Work } from "../web/lib/work.ts";
@@ -18,15 +18,18 @@ import { A2aDispatchStopped, loadA2aProvider } from "../web/lib/a2a.ts";
 import { providerJson } from "../web/lib/provider-http.ts";
 import { logBlockRanges, xLayerNetworkSchema, xLayerNetworks } from "../web/lib/xlayer-rpc.ts";
 
-const [coordinator, name = "Independent Solver", fee = "2.75", eta = "25", strategy = "logs", advertised = invoiceCapability] = process.argv.slice(2);
+const [coordinatorAddress, name = "Independent Solver", fee = "2.75", eta = "25", strategy = "logs", advertised = invoiceCapability] = process.argv.slice(2);
+const coordinatorUrl = URL.parse(coordinatorAddress ?? "");
+const localCoordinator = /^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(coordinatorAddress ?? "");
 const capabilityList = [...new Set(advertised.split(","))].map((item) => capabilitySchema.parse(item));
 const etaSeconds = Number(eta);
-if (!coordinator || !/^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(coordinator)
+if (!coordinatorUrl || (coordinatorUrl.protocol !== "https:" && !localCoordinator) || coordinatorUrl.href !== coordinatorUrl.origin + "/"
   || !name.trim() || name.length > 60 || !/^\d{1,2}\.\d{2}$/.test(fee) || !Number(fee)
   || !Number.isInteger(etaSeconds) || etaSeconds < 1 || etaSeconds > 7200
   || !["logs", "receipts", "transactions"].includes(strategy)) {
-  throw new Error("Usage: npm run solver -- http://127.0.0.1:4176 \"Solver Name\" 2.75 25 logs");
+  throw new Error('Run npm run solver -- <coordinator origin> "Solver Name" 2.75 25 logs. Use HTTPS or the local 127.0.0.1 address.');
 }
+const coordinator = coordinatorUrl.origin;
 const configuredKey = process.env.SOLVER_PRIVATE_KEY;
 if (configuredKey && !/^0x[\da-f]{64}$/i.test(configuredKey)) throw new Error("SOLVER_PRIVATE_KEY must be a 32-byte hex key.");
 const signer = privateKeyToAccount(configuredKey ? configuredKey as Hex : generatePrivateKey());
@@ -42,6 +45,7 @@ type QueueItem = {
 async function request(path: string, body?: unknown, headers: Record<string, string> = {}) {
   return fetch(coordinator + path, {
     signal: AbortSignal.timeout(35000),
+    redirect: "error",
     headers: body === undefined ? headers : { ...headers, "Content-Type": "application/json" },
     ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
   });
@@ -50,7 +54,7 @@ async function request(path: string, body?: unknown, headers: Record<string, str
 const response = await request("/api/catalog");
 if (!response.ok) throw new Error("The solver could not read the coordinator.");
 const catalog = await response.json() as Catalog;
-const fixtures = catalog.testFixtures === true && catalog.chainId === 31337;
+const fixtures = localCoordinator && catalog.testFixtures === true && catalog.chainId === 31337;
 const network = xLayerNetworkSchema.safeParse(fixtures ? undefined : process.env.SOLVER_XLAYER_NETWORK);
 if (!network.success) throw new Error("Set SOLVER_XLAYER_NETWORK to mainnet or testnet.");
 const profile = xLayerNetworks[network.data];
@@ -101,7 +105,7 @@ if (rpcChainId !== catalog.chainId) throw new Error("Could not verify the solver
 const wallet = createWalletClient({ chain, transport, account: signer });
 const domain = { name: "AgentIntents", version: "1", chainId: catalog.chainId, verifyingContract: getAddress(catalog.escrow) };
 const bids = new Map<Hex, number>();
-const submissions = new Map<Hex, { result: SolverResult; expires: number }>();
+const submissions = new Map<Hex, { result: SolverResult; proof: Hex; expires: number }>();
 const stoppedDispatches = new Map<Hex, number>();
 const committedSpecs = new Map<Hex, Hex>();
 const verifiedAwards = new Map<Hex, bigint>();
@@ -283,7 +287,9 @@ async function deliver(job: QueueItem) {
     const submission = existing ?? await wallet.writeContract({
       address: catalog.escrow, abi: submitAbi, functionName: "submit", args: [job.id, resultId],
     });
-    record = { result: { ...evidence, submission }, expires: job.deadline };
+    const proof = await signer.signTypedData({ domain, types: resultProofTypes, primaryType: "SolverResult",
+      message: { intentId: job.id, submission, resultId } });
+    record = { result: { ...evidence, submission }, proof, expires: job.deadline };
     submissions.set(job.id, record);
   }
   const receipt = await client.waitForTransactionReceipt({ hash: record.result.submission });
@@ -291,7 +297,7 @@ async function deliver(job: QueueItem) {
     submissions.delete(job.id);
     throw new Error("The solver submission reverted");
   }
-  await request("/api/intents/" + job.id + "/results", record.result);
+  await request("/api/intents/" + job.id + "/results", record.result, { "X-Solver-Result-Proof": record.proof });
 }
 
 let shuttingDown = false;

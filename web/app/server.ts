@@ -25,10 +25,13 @@ function stopWorker(child: ChildProcess) {
 type TestSettings = { port?: number; bidWindowMs?: number; xlayerFork?: boolean; autoSolvers?: boolean; sessionDir?: string };
 export const startTestApplication = (settings: TestSettings = {}) => startApplication({ ...settings, testFixtures: true });
 
-export async function startApplication({ port = 4176, bidWindowMs, xlayerFork = false, autoSolvers = true, sessionDir, testFixtures = false }:
-  TestSettings & { testFixtures?: boolean } = {}) {
+export async function startApplication({ port = 4176, providerPort, bidWindowMs, xlayerFork = false, autoSolvers = true, sessionDir, testFixtures = false }:
+  TestSettings & { providerPort?: number; testFixtures?: boolean } = {}) {
   if (!testFixtures && (xlayerFork || sessionDir)) throw new Error("The fork and test session options require integration fixtures.");
   if (xlayerFork && sessionDir) throw new Error("An offline session cannot be combined with the X Layer fork demo.");
+  if (providerPort !== undefined && (testFixtures || !Number.isInteger(providerPort) || providerPort < 1 || providerPort > 65535 || providerPort === port)) {
+    throw new Error("Set PROVIDER_API_PORT to a separate port from 1 to 65535 for a live deployment.");
+  }
   const live = testFixtures ? undefined : await loadLiveConfiguration();
   const [html, css, js] = await Promise.all(["index.html", "globals.css", "app.js"]
     .map((asset) => readFile(new URL(asset, import.meta.url))));
@@ -54,18 +57,35 @@ export async function startApplication({ port = 4176, bidWindowMs, xlayerFork = 
   }
   const demoSolvers: ChildProcess[] = [];
 
-  const server = createServer(workspaceHandler({ chain, exchange, live: Boolean(live), testFixtures, access, sessionId: session?.id, assetBody }));
+  const workspace = { chain, exchange, live: Boolean(live), testFixtures, access, sessionId: session?.id, assetBody };
+  const server = createServer(workspaceHandler(workspace));
+  const listeners = [{ server, port }];
+  if (providerPort !== undefined) {
+    const providers = createServer({ requestTimeout: 15000, headersTimeout: 10000 }, workspaceHandler({ ...workspace, providersOnly: true }));
+    listeners.push({ server: providers, port: providerPort });
+  }
+
+  function closeListeners() {
+    return Promise.all(listeners.filter(({ server }) => server.listening).map(({ server }) =>
+      new Promise<void>((accept, reject) => server.close((error) => error ? reject(error) : accept()))));
+  }
 
   try {
-    await new Promise<void>((accept, reject) => {
-      server.once("error", reject);
-      server.listen(port, "127.0.0.1", accept);
-    });
+    for (const listener of listeners) {
+      await new Promise<void>((accept, reject) => {
+        listener.server.once("error", reject);
+        listener.server.listen(listener.port, "127.0.0.1", accept);
+      });
+    }
   } catch (error) {
-    chain.stop();
-    await exchange.stop();
-    session?.close();
-    state?.close();
+    try {
+      await closeListeners();
+      await exchange.stop();
+    } finally {
+      chain.stop();
+      session?.close();
+      state?.close();
+    }
     throw error;
   }
   const address = server.address();
@@ -75,7 +95,7 @@ export async function startApplication({ port = 4176, bidWindowMs, xlayerFork = 
   function close(save = true) {
     closing ??= (async () => {
       try {
-        const closed = new Promise<void>((accept, reject) => server.close((error) => error ? reject(error) : accept()));
+        const closed = closeListeners();
         await Promise.all(demoSolvers.map(stopWorker));
         await closed;
         await exchange.stop();
@@ -122,7 +142,8 @@ export async function startApplication({ port = 4176, bidWindowMs, xlayerFork = 
   }
 
   exchange.resume();
-  return { url, close: () => close() };
+  const providerUrl = providerPort === undefined ? undefined : "http://127.0.0.1:" + providerPort;
+  return { url, providerUrl, close: () => close() };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -134,10 +155,12 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   }
   const app = await startApplication({
     port: Number(process.env.PORT ?? "4176"), xlayerFork: process.argv.includes("--xlayer-fork"),
+    providerPort: process.env.PROVIDER_API_PORT ? Number(process.env.PROVIDER_API_PORT) : undefined,
     autoSolvers: !process.argv.includes("--external-only"), testFixtures: process.argv.includes("--integration-fixtures"),
     sessionDir: sessionDir && resolve(sessionDir),
   });
   console.log("Agent Intents is ready at " + app.url);
+  if (app.providerUrl) console.log("The provider API is listening at " + app.providerUrl);
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
     process.once(signal, () => void app.close().catch((error: unknown) => {
       console.error("Could not save and close Agent Intents", error);

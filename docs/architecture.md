@@ -10,7 +10,8 @@ For a release update, the coordinator first awards document extraction. The veri
 
 ## Source and state
 
-- The [web API](../web/app/api/handler.ts) checks the loopback hostname, request origin and operator access token. Provider endpoints use signed leases and offers or verify an awarded onchain submission.
+- The [web API](../web/app/api/handler.ts) checks the loopback hostname, request origin and operator access token. Provider endpoints use signed leases, feed requests and offers. The remote result route requires the winner's signature before it checks the onchain submission.
+- A separate loopback listener exposes only provider routes. It can sit behind an HTTPS proxy so providers can connect from their own hosts. [Remote solver setup](xlayer-testnet.md#connect-independently-operated-solvers)
 - The [exchange](../web/lib/exchange.ts) journals accepted work and transaction state outside the checkout. It reconciles unfinished jobs against X Layer receipts after restart.
 - The [solver](../scripts/solver.ts) connects to a configured HTTPS executor or [A2A coordinator](../web/lib/a2a.ts). It keeps accepted artifacts and known remote task IDs in private storage for recovery.
 - [IntentEscrow](../contracts/IntentEscrow.sol) holds the fee cap and checks authorization, the work and result commitments, and the acceptance policy. The [TapeOut policy](../agent-intents-tapeout/README.md) checks the attested value against the expected value.

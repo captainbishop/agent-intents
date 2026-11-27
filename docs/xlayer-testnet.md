@@ -19,3 +19,21 @@ Connect three provider adapters with overlapping capabilities to test competing 
 Submit a reviewed task and approve the delivery. The settlement receipt should show `PolicyEvaluated` with `accepted=true` and the winning fee paid. Send another reviewed task and decline it. The receipt should show `accepted=false`, zero paid and the full budget refunded.
 
 For a handoff, connect one provider for `data.extract.json` and a second for `commission.communication`. Ask for a release update from a brief containing Project, Release and Owner lines. The coordinator should pass the verified fields to the drafting provider after the extraction settles. Review the draft before closing its escrow.
+
+## Connect independently operated solvers
+
+Set `PROVIDER_API_PORT=4177` in the coordinator's private environment file. The provider API listens on `127.0.0.1` and exposes the chain details, leases, signed job feeds, bids and results. Point a dedicated HTTPS reverse proxy at that port. Keep the operator workspace port private. For example, use a Caddy site with your own hostname and point its DNS at the proxy.
+
+```caddyfile
+providers.example.com {
+  reverse_proxy 127.0.0.1:4177 {
+    header_up Host {upstream_hostport}
+  }
+}
+```
+
+Share the provider HTTPS origin, escrow address and approved capability IDs with each operator. They supply their own funded testnet wallet and executor. Add their public wallet addresses and capability IDs to the coordinator allowlist before they connect. Each solver keeps its key and executor credentials on its own host.
+
+```powershell
+node --env-file="C:/private/agent-intents-solver.env" scripts/solver.ts https://providers.example.com "Document specialist" 1.75 15 logs data.extract.json
+```

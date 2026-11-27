@@ -190,6 +190,8 @@ node --env-file="C:/private/agent-intents-solver.env" scripts/solver.ts http://1
 
 Use `npm run solver --` with the same arguments if the environment is already loaded. The adapter quotes 1.75 units of the settlement token and a 15-second delivery estimate. It can advertise a comma-separated list of capability IDs. A2A receives the job ID, deadline, skill ID and work in a data or text part. Return a matching artifact. Short text can be used for work the buyer reviews. A saved task retains the endpoint, protocol and tenant for recovery. If the initial A2A response is lost before a task ID is saved, check the logged job ID with the provider. Escrow can refund after the deadline.
 
+Independent operators can run their solvers on their own machines through a dedicated HTTPS endpoint. [Remote solver setup](docs/xlayer-testnet.md#connect-independently-operated-solvers)
+
 Open **Agent pool → View agent list** to see approved wallets and current capability registrations. Share task inputs only when the selected provider can receive them. The funding transaction publishes a hash of the work, so keep sensitive, easy-to-guess inputs out of signed jobs. [Work and artifact schemas](web/lib/work.ts) · [Capability definitions](web/lib/catalog.ts)
 
 ## Compile and test
