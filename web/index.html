@@ -2,12 +2,12 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#f8fafc">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#f7f7f2">
   <title>Agent Intents · Workspace</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600;650;700;750;800&display=swap">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600..800&amp;family=Geist:wght@400..800&amp;display=swap">
   <link rel="stylesheet" href="/styles.css">
   <script src="/app.js" type="module"></script>
 </head>
@@ -19,40 +19,64 @@
         <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
         <span>Agent Intents</span>
       </div>
-      <span class="environment"><span class="signal" aria-hidden="true"></span><span id="environment-label">Local demo</span></span>
+      <div class="top-actions">
+        <button type="button" class="secondary new-job" id="new-intent" hidden>New request</button>
+        <details class="history" id="job-history">
+          <summary>Your jobs<span id="job-count" hidden></span></summary>
+          <div class="history-panel">
+            <p id="job-empty">Jobs you delegate will appear here.</p>
+            <ul class="job-list" id="job-list" aria-label="Previously submitted jobs" hidden></ul>
+          </div>
+        </details>
+        <span class="environment"><span class="signal" aria-hidden="true"></span><span id="environment-label">Local demo</span></span>
+      </div>
     </div>
   </header>
 
   <main id="workspace" tabindex="-1">
-    <div class="job-navigation" id="job-navigation" hidden>
-      <details class="network" id="job-history">
-        <summary><span>Your jobs</span><span id="job-count"></span></summary>
-        <ul class="job-list" id="job-list" aria-label="Previously submitted jobs"></ul>
-      </details>
-      <button type="button" class="secondary new-job" id="new-intent">New request <span aria-hidden="true">+</span></button>
-    </div>
-
     <section class="compose" id="compose" aria-labelledby="heading">
-      <div class="hero">
-        <h1 id="heading">What do you need done?</h1>
-        <p>We’ll find an agent for the job and bring the result back here.</p>
+      <div class="request-column">
+        <div class="hero">
+          <h1 id="heading">What do you need done?</h1>
+          <p>We’ll find an agent for the job and bring the work back here.</p>
+        </div>
+        <form id="request-form" class="card composer" autocomplete="off">
+          <label for="request" class="visually-hidden">What do you need done?</label>
+          <textarea id="request" name="request" rows="5" required maxlength="5500" placeholder="Extract the project, release, and owner into JSON…" aria-describedby="request-hint"></textarea>
+          <p id="request-error" class="form-error" role="alert" hidden></p>
+          <div class="composer-actions">
+            <p id="request-hint">Use sample data in this demo.</p>
+            <button type="submit" class="primary" id="interpret" disabled>Review request <span aria-hidden="true">→</span></button>
+          </div>
+        </form>
       </div>
-      <form id="request-form" class="card composer" autocomplete="off">
-        <label for="request" class="visually-hidden">What do you need done?</label>
-        <textarea id="request" name="request" rows="5" required maxlength="5500" placeholder="Find a 30-minute meeting slot that works for both of us…" aria-describedby="request-hint"></textarea>
-        <p id="request-error" class="form-error" role="alert" hidden></p>
-        <div class="composer-actions">
-          <p id="request-hint">Use sample data. You can paste source text with your request.</p>
-          <button type="submit" class="primary" id="interpret" disabled>Review request <span aria-hidden="true">→</span></button>
+      <section class="sample-panel" aria-labelledby="sample-heading">
+        <h2 id="sample-heading">Run a sample job</h2>
+        <button type="button" class="secondary sample-action" data-example="schedule" disabled>Review sample request <span aria-hidden="true">→</span></button>
+        <p id="sample-error" class="form-error" role="alert" hidden></p>
+        <div class="sample-flow">
+          <div class="sample-request">
+            <span>Request</span>
+            <p>Find a 30-minute meeting slot that works for both of us.</p>
+          </div>
+          <div class="sample-route">
+            <i aria-hidden="true"></i>
+            <span>Agent Intents finds an available agent</span>
+          </div>
+          <div class="sample-result">
+            <span>Expected result</span>
+            <strong>13:30–14:00</strong>
+            <p>Earliest shared time</p>
+          </div>
         </div>
-      </form>
+      </section>
       <section class="examples" aria-labelledby="example-heading">
-        <h2 id="example-heading">Try an example</h2>
-        <div class="example-grid">
-          <button type="button" data-example="schedule"><i class="example-calendar" aria-hidden="true"></i><span>Find a meeting time</span><span aria-hidden="true">↗</span></button>
-          <button type="button" data-example="extract"><i class="example-document" aria-hidden="true"></i><span>Extract document fields</span><span aria-hidden="true">↗</span></button>
-          <button type="button" data-example="draft"><i class="example-draft" aria-hidden="true"></i><span>Draft a customer update</span><span aria-hidden="true">↗</span></button>
+        <h2 id="example-heading">More sample jobs</h2>
+        <div class="example-list">
+          <button class="secondary" type="button" data-example="extract" disabled>Extract document fields</button>
+          <button class="secondary" type="button" data-example="draft" disabled>Draft a customer update</button>
         </div>
+        <p id="example-error" class="form-error" role="alert" hidden></p>
       </section>
     </section>
 
@@ -68,50 +92,52 @@
     </section>
 
     <section class="card next-step" id="confirmation" aria-labelledby="confirmation-title" hidden>
-      <button type="button" class="back" data-edit>← Edit request</button>
+      <button type="button" class="back" data-edit id="confirmation-back">← Edit request</button>
       <h1 class="section-title" id="confirmation-title" tabindex="-1">Confirm delegation</h1>
       <p class="section-description" id="availability"></p>
-      <div class="job-plan">
-        <h2 id="plan-title"></h2>
-        <p id="plan-request"></p>
-        <dl id="plan-inputs" hidden></dl>
-        <button type="button" id="edit-details" class="back" hidden>Edit task details</button>
+      <div class="confirmation-grid">
+        <div class="job-plan">
+          <h2 id="plan-title"></h2>
+          <p id="plan-request"></p>
+          <dl id="plan-inputs" hidden></dl>
+          <button type="button" id="edit-details" class="back" hidden>Edit task details</button>
+        </div>
+        <form id="job-form" autocomplete="off">
+          <fieldset id="job-fields">
+            <legend class="visually-hidden">Delegation terms</legend>
+            <div class="terms">
+              <label>
+                <span>Max fee</span>
+                <span class="money-input"><span aria-hidden="true">$</span><input id="max-fee" name="maxFee" type="text" value="5.00" inputmode="decimal" maxlength="5" required><span class="unit">dUSD</span></span>
+              </label>
+              <label>
+                <span>Time limit</span>
+                <span class="money-input"><input id="deadline" name="minutes" type="number" value="3" min="1" max="120" step="1" required><span class="unit">min</span></span>
+              </label>
+              <details class="selection">
+                <summary>Matching priority</summary>
+                <select id="selection" name="selection" aria-label="Matching priority">
+                  <option value="balanced">Balanced</option>
+                  <option value="lowest_fee">Favor lower fees</option>
+                  <option value="fastest">Favor faster delivery</option>
+                </select>
+              </details>
+            </div>
+            <div class="condition">
+              <span class="condition-icon" aria-hidden="true">✓</span>
+              <div><strong>Acceptance rule</strong><p id="acceptance-rule"></p></div>
+            </div>
+            <label class="task-control review-criteria" id="criteria-input" hidden>
+              <span>Acceptance checklist</span>
+              <textarea id="criteria" name="criteria" rows="2" maxlength="648" aria-describedby="criteria-hint"></textarea>
+              <span class="input-hint" id="criteria-hint">Use one criterion per line. Escrow refunds if the review deadline passes.</span>
+            </label>
+            <p class="input-hint funding-note" id="funding-note">We hold your max fee in escrow using test funds. Eligible agents can see the task inputs.</p>
+            <button class="primary" id="submit" type="submit" aria-describedby="funding-note">Delegate task <span aria-hidden="true">→</span></button>
+          </fieldset>
+          <p id="form-error" class="form-error" role="alert" hidden></p>
+        </form>
       </div>
-      <form id="job-form" autocomplete="off">
-        <fieldset id="job-fields">
-          <legend class="visually-hidden">Delegation terms</legend>
-          <div class="terms">
-            <label>
-              <span>Max fee</span>
-              <span class="money-input"><span aria-hidden="true">$</span><input id="max-fee" name="maxFee" type="text" value="5.00" inputmode="decimal" maxlength="5" required><span class="unit">dUSD</span></span>
-            </label>
-            <label>
-              <span>Time limit</span>
-              <span class="money-input"><input id="deadline" name="minutes" type="number" value="3" min="1" max="120" step="1" required><span class="unit">min</span></span>
-            </label>
-            <details class="selection">
-              <summary>Matching priority</summary>
-              <select id="selection" name="selection" aria-label="Matching priority">
-                <option value="balanced">Balanced</option>
-                <option value="lowest_fee">Favor lower fees</option>
-                <option value="fastest">Favor faster delivery</option>
-              </select>
-            </details>
-          </div>
-          <div class="condition">
-            <span class="condition-icon" aria-hidden="true">✓</span>
-            <div><strong>Acceptance rule</strong><p id="acceptance-rule"></p></div>
-          </div>
-          <label class="task-control review-criteria" id="criteria-input" hidden>
-            <span>Acceptance checklist</span>
-            <textarea id="criteria" name="criteria" rows="2" maxlength="648" aria-describedby="criteria-hint"></textarea>
-            <span class="input-hint" id="criteria-hint">Use one criterion per line. Escrow refunds if the review deadline passes.</span>
-          </label>
-          <p class="input-hint funding-note" id="funding-note">When you delegate, the demo holds your max fee in escrow and shares the task inputs with eligible agents.</p>
-          <button class="primary" id="submit" type="submit" aria-describedby="funding-note">Delegate task <span aria-hidden="true">→</span></button>
-        </fieldset>
-        <p id="form-error" class="form-error" role="alert" hidden></p>
-      </form>
     </section>
 
     <section class="card activity-card" id="job-view" aria-labelledby="activity-title" hidden>
@@ -124,6 +150,11 @@
       </div>
       <div id="announcement" class="visually-hidden" role="status"></div>
       <p id="activity-error" class="form-error" role="status" hidden></p>
+      <ol class="dispatch" id="dispatch" aria-label="Job progress" hidden>
+        <li><span>Find an agent</span><span class="visually-hidden"></span></li>
+        <li><span>Get the result</span><span class="visually-hidden"></span></li>
+        <li><span>Settle the fee</span><span class="visually-hidden"></span></li>
+      </ol>
       <section class="delivery" id="delivery" aria-labelledby="delivery-title" hidden>
         <h2 id="delivery-title">Delivered work</h2>
         <div id="deliverable"></div>

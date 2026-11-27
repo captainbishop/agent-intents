@@ -3,9 +3,12 @@ const form = $("job-form");
 const submit = $("submit");
 const fields = $("job-fields");
 const requestInput = $("request");
+const jobHistory = $("job-history");
 let routePending = false;
 let proposal;
 let routeDetails = {};
+let draftTerms;
+let draftView = "compose";
 let currentJob;
 let viewVersion = 0;
 let historyVersion;
@@ -52,7 +55,9 @@ const escape = (input) => String(input ?? "").replace(/[&<>"']/g, (key) => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
 })[key]);
 const abbreviate = (hex) => hex.slice(0, 10) + "…" + hex.slice(-7);
-const address = (label, hex) => '<div><dt>' + escape(label) + '</dt><dd><button type="button" class="address" data-copy="' + escape(hex) + '" aria-label="Copy ' + escape(label) + '">' + escape(abbreviate(hex)) + '</button></dd></div>';
+const address = (label, hex) => '<div><dt>' + escape(label) + '</dt><dd class="receipt-value"><code>' +
+  escape(abbreviate(hex)) + '</code><button type="button" class="address" data-copy="' + escape(hex) +
+  '" aria-label="Copy ' + escape(label) + '">Copy</button></dd></div>';
 const value = (label, text) => '<div><dt>' + escape(label) + '</dt><dd>' + escape(text) + '</dd></div>';
 const amount = (number) => "$" + escape(number);
 const setError = (message, id = "form-error") => {
@@ -100,8 +105,10 @@ function rememberJob({ id, capability, openedAt, status }) {
 
 function renderHistory() {
   const jobs = knownJobs();
-  $("job-navigation").hidden = jobs.length === 0;
-  $("job-count").textContent = jobs.length === 1 ? "1 job" : jobs.length + " jobs";
+  $("job-empty").hidden = jobs.length > 0;
+  $("job-list").hidden = jobs.length === 0;
+  $("job-count").hidden = jobs.length === 0;
+  $("job-count").textContent = jobs.length;
   const version = JSON.stringify([jobs, currentJob]);
   if (version === historyVersion) return;
   historyVersion = version;
@@ -134,7 +141,7 @@ function renderHistory() {
 }
 
 async function refreshHistory() {
-  if (refreshingHistory || !$("job-history").open || document.hidden) return;
+  if (refreshingHistory || !jobHistory.open || document.hidden) return;
   refreshingHistory = true;
   try {
     const jobs = knownJobs().filter((job) => job.id !== currentJob && activeStatuses.includes(job.status));
@@ -158,14 +165,14 @@ async function refreshHistory() {
   }
 }
 
-function clearJobView() {
+function clearJobView(view = "compose") {
   ++viewVersion;
   clearTimeout(pollTimer);
   currentJob = undefined;
   lastRender = undefined;
   reviewContext = undefined;
   reconnecting = false;
-  showView("compose");
+  showView(view);
   renderHistory();
 }
 
@@ -174,20 +181,22 @@ function setFormBusy(busy, buttonLabel) {
   submit.firstChild.textContent = buttonLabel;
 }
 
-function openJob(id) {
+function openJob(id, moveFocus = false) {
   const version = ++viewVersion;
   currentJob = id;
   lastRender = undefined;
   reviewContext = undefined;
   jobStorage.setItem(activeJobKey(), id);
   showView("job-view");
-  $("job-history").open = false;
+  jobHistory.open = false;
   $("routing-details").open = false;
   $("routing-details").hidden = true;
   $("review-panel").hidden = true;
   $("outcome").hidden = true;
   $("delivery").hidden = true;
+  $("dispatch").hidden = true;
   $("receipt-actions").hidden = true;
+  $("receipt-actions").querySelector("details").open = false;
   $("review-error").hidden = true;
   setError(undefined, "activity-error");
   $("activity-kind").textContent = "Fetching job details";
@@ -196,6 +205,7 @@ function openJob(id) {
   $("job-state").className = "state active";
   reconnecting = false;
   renderHistory();
+  if (moveFocus) $("activity-title").focus();
   return poll(id, version);
 }
 
@@ -212,16 +222,29 @@ const examples = {
 };
 
 function showView(id) {
+  if (id !== "confirmation" && draftTerms) {
+    for (const [name, value] of draftTerms.values) form.elements.namedItem(name).value = value;
+    $("selection").closest("details").open = draftTerms.priorityOpen;
+    draftTerms = undefined;
+  }
+  if (id !== "job-view" && !draftTerms) draftView = id;
   for (const view of ["compose", "clarification", "confirmation", "job-view"]) $(view).hidden = view !== id;
+  $("new-intent").hidden = id !== "job-view";
+  $("new-intent").textContent = requestInput.value.trim() ? "Resume draft" : "New request";
+}
+
+function clearRequestErrors() {
+  for (const id of ["request-error", "sample-error", "example-error"]) setError(undefined, id);
 }
 
 function resetRequest() {
   proposal = undefined;
   routeDetails = {};
+  draftView = "compose";
   $("request-form").reset();
   form.reset();
   $("selection").closest("details").open = false;
-  setError(undefined, "request-error");
+  clearRequestErrors();
   setError();
 }
 
@@ -259,17 +282,23 @@ function showQuestions(title, message, questions) {
   $("clarification-title").focus();
 }
 
-async function prepareRequest(button, errorId) {
+async function prepareRequest(button, errorId, sample) {
   if (routePending) return;
   routePending = true;
   button.disabled = true;
   requestInput.readOnly = true;
   const oldLabel = button.firstChild.textContent;
   button.firstChild.textContent = "Checking your request… ";
+  clearRequestErrors();
   setError(undefined, errorId);
-  const outcome = requestInput.value.trim();
+  const outcome = sample ?? requestInput.value.trim();
   try {
-    const route = await api("/api/route", post({ outcome, details: routeDetails }));
+    const route = await api("/api/route", post({ outcome, details: sample ? {} : routeDetails }));
+    if (sample && route.status !== "ready") {
+      setError(route.status === "unavailable" ? "No connected agent can run this sample right now. Try again later." :
+        "This sample is unavailable. Try another sample or write your own request.", errorId);
+      return;
+    }
     if (route.status === "unresolved") {
       setError(route.message, errorId);
       return;
@@ -283,12 +312,19 @@ async function prepareRequest(button, errorId) {
       return;
     }
 
-    proposal = route;
+    const priority = $("selection").closest("details");
+    if (sample) {
+      draftTerms = { values: new FormData(form), priorityOpen: priority.open };
+      form.reset();
+      priority.open = false;
+    }
+    proposal = { ...route, sample: Boolean(sample) };
+    $("confirmation-back").textContent = sample ? "← Back to your request" : "← Edit request";
     $("plan-title").textContent = route.title;
     $("plan-request").textContent = route.work.capability.startsWith("commission.") ? outcome : outcome.split(/\r?\n/, 1)[0];
     $("plan-inputs").hidden = !route.inputs.length;
     $("plan-inputs").innerHTML = route.inputs.map((input) => value(input.label, input.value)).join("");
-    $("edit-details").hidden = !route.fields.length;
+    $("edit-details").hidden = Boolean(sample) || !route.fields.length;
     $("acceptance-rule").textContent = route.rule;
     $("availability").textContent = route.agents === 1 ? "1 connected agent supports this task." :
       route.agents + " connected agents support this task.";
@@ -326,6 +362,27 @@ requestInput.addEventListener("input", () => {
   $("criteria").value = "";
   setError(undefined, "request-error");
 });
+
+function renderProgress(job) {
+  const progress = $("dispatch");
+  const buyerReview = job.status === "awaiting_review";
+  const verifying = job.status === "verifying";
+  progress.lastElementChild.firstElementChild.textContent = buyerReview ? "Review the result" : "Settle the fee";
+  progress.children[1].firstElementChild.textContent = verifying ? "Check the result" : "Get the result";
+  const stopped = ["interrupted", "refunded", "no_match"].includes(job.status);
+  const delivered = job.evidence && !verifying;
+  const current = delivered ? 2 : job.winner ? 1 : 0;
+  const completed = [job.winner, delivered, job.settlement];
+  const statusLabels = { done: "complete", current: buyerReview ? "action needed" : "in progress", stopped: "stopped", pending: "pending" };
+  for (const [index, item] of Array.from(progress.children).entries()) {
+    const status = completed[index] ? "done" : index === current ? stopped ? "stopped" : "current" : "pending";
+    item.dataset.status = status;
+    if (status === "current") item.setAttribute("aria-current", "step");
+    else item.removeAttribute("aria-current");
+    item.lastElementChild.textContent = ", " + statusLabels[status];
+  }
+  progress.hidden = false;
+}
 
 function showArtifact({ artifact, checks }) {
   if (artifact.kind === "report") {
@@ -366,6 +423,7 @@ function render(job) {
   $("activity-title").textContent = definitions.get(job.capability)?.title ?? "Delegated task";
   $("activity-kind").textContent = job.status === "awarded" && job.winner ?
     job.winner.name + " is working on your task." : progressCopy[job.status] ?? "";
+  renderProgress(job);
 
   const replies = job.responses === 1 ? "1 bid received" : job.responses + " bids received";
   const bids = job.bids.length ? '<div class="bid-list">' + job.bids.map((bid) => {
@@ -554,9 +612,9 @@ form.addEventListener("submit", async (event) => {
     }));
     if (reviewKey) jobStorage.setItem(reviewKeyName(id), reviewKey);
     rememberJob({ id, capability: work.capability, openedAt: Date.now(), status: "matching" });
-    resetRequest();
-    await openJob(id);
-    $("activity-title").focus();
+    if (proposal.sample) proposal = undefined;
+    else resetRequest();
+    await openJob(id, true);
   } catch (error) {
     setError(error.message);
   } finally {
@@ -566,12 +624,12 @@ form.addEventListener("submit", async (event) => {
 });
 
 document.addEventListener("click", async (event) => {
+  if (jobHistory.open && !jobHistory.contains(event.target)) jobHistory.open = false;
   const target = event.target.closest("button");
   if (!target) return;
-  if (target.dataset.example && !routePending) {
-    requestInput.value = examples[target.dataset.example];
-    requestInput.dispatchEvent(new Event("input"));
-    requestInput.focus();
+  if (target.dataset.example && !routePending && !posting) {
+    const errorId = target.dataset.example === "schedule" ? "sample-error" : "example-error";
+    void prepareRequest(target, errorId, examples[target.dataset.example]);
   }
   if (target.hasAttribute("data-edit") && !posting && !routePending) {
     showView("compose");
@@ -582,14 +640,14 @@ document.addEventListener("click", async (event) => {
   }
   if (target.id === "new-intent" && !posting && !reviewPending && !routePending) {
     if (jobStorage.getItem(activeJobKey()) === currentJob) jobStorage.removeItem(activeJobKey());
-    resetRequest();
-    clearJobView();
-    $("job-history").open = false;
-    requestInput.focus();
+    if (!requestInput.value.trim()) resetRequest();
+    clearJobView(draftView);
+    jobHistory.open = false;
+    const focus = { compose: requestInput, clarification: $("clarification-title"), confirmation: $("confirmation-title") };
+    focus[draftView].focus();
   }
   if (target.dataset.job && !posting && !reviewPending && !routePending && target.dataset.job !== currentJob) {
-    await openJob(target.dataset.job);
-    $("activity-title").focus();
+    void openJob(target.dataset.job, true);
   }
   if (target.dataset.review && currentJob && !reviewPending) {
     const id = currentJob;
@@ -643,7 +701,16 @@ document.addEventListener("click", async (event) => {
   }
 });
 
-$("job-history").addEventListener("toggle", () => void refreshHistory());
+jobHistory.addEventListener("toggle", () => void refreshHistory());
+document.addEventListener("focusin", (event) => {
+  if (jobHistory.open && !jobHistory.contains(event.target)) jobHistory.open = false;
+});
+jobHistory.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && jobHistory.open) {
+    jobHistory.open = false;
+    jobHistory.querySelector("summary").focus();
+  }
+});
 
 try {
   const config = await api("/api/catalog");
@@ -657,7 +724,7 @@ try {
   ]));
   setInterval(() => void refreshHistory(), 2500);
   const onFork = config.processorSource === "xlayer-fork";
-  $("environment-label").textContent = onFork ? "X Layer local fork" : config.savesOnShutdown ? "Saved local session" : "Local demo";
+  $("environment-label").textContent = onFork ? "X Layer fork" : "Local demo";
   $("network-chain").textContent = onFork ? "X Layer fork · TapeOut" : "Chain " + config.chainId + " · TAP-02";
   $("network-data").innerHTML = address("Escrow address", config.escrow) +
     address(onFork ? "TapeOut processor" : "Local processor address", config.processor) +
@@ -666,6 +733,7 @@ try {
     value("Circuit", "#" + config.circuitId + " · " + config.gates + " NAND gates") +
     address("Netlist hash", config.netlistHash);
   $("interpret").disabled = false;
+  for (const button of document.querySelectorAll("[data-example]")) button.disabled = false;
   renderHistory();
   const saved = jobStorage.getItem(activeJobKey());
   if (saved) {
