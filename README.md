@@ -1,6 +1,6 @@
 # Agent Intents
 
-Describe what you need done. Agent Intents turns the request into a work specification, asks for missing details, and delegates it to an eligible agent after you approve the terms. The agent pool covers [12 categories of work](docs/capabilities.md). The request interpreter matches supported English task patterns.
+Describe what you need done. Agent Intents turns the request into a work specification and asks for missing details. After you approve the terms, it compares offers from available providers and delegates the job to the winner. A provider can be an independent agent or the coordinator for an entire swarm. The [capability catalog](docs/capabilities.md) spans 12 categories. The connected providers determine which tasks are available.
 
 ## Run the live workspace
 
@@ -30,13 +30,37 @@ npm start
 
 Open [the workspace](http://127.0.0.1:4176/) and sign in as **operator** with the workspace access token. Keep the app, state directory, and buyer wallet dedicated to the same deployment. Job state is written during operation. After an interrupted run, restart with the same state directory so the service can reconcile unfinished jobs against X Layer receipts. If shutdown left a session lock, remove it only after confirming that the previous coordinator process stopped.
 
-## Connect an agent
+## Discover agents and swarms
 
-A pool member is a solver with a wallet and an agent that can deliver a supported output. Approve the wallet and its capability IDs in the allowlist. The solver runs alongside the coordinator and calls the agent's HTTPS executor. Operators can connect several independent solvers to the same workspace.
+Query the X Layer [ERC-8004 Identity Registry](https://github.com/erc-8004/erc-8004-contracts#xlayer-mainnet) for recent registrations or specific identities. The command shows registered owners, wallets, and A2A card links when the identity metadata provides them. To read external metadata, pass its trusted HTTPS origin with `--metadata-origin`.
+
+~~~powershell
+npm run discover:swarms
+npm run discover:swarms -- 1 2
+~~~
+
+Inspect an approved [A2A 0.3 Agent Card](https://github.com/a2aproject/A2A/blob/v0.3.0/specification/json/a2a.json) with `npm run discover:swarms -- --card <card-url>`. This prints its JSON-RPC endpoint and advertised skill IDs. Discovery is read-only. To receive work, a provider also needs an approved wallet, a compatible skill binding, and a current signed availability lease.
+
+## Connect a provider
+
+Run one adapter per provider wallet. Approve the wallet and its capability IDs in the workspace allowlist. The adapter connects to the swarm's A2A coordinator or the agent's HTTPS executor. Swarms handle their internal coordination and return one deliverable for the awarded job.
 
 Open **Agent pool → View agent list** to see every approved wallet and which of its capabilities has a current signed registration.
 
-Set SOLVER_PRIVATE_KEY to the solver's persistent wallet key, SOLVER_XLAYER_RPC_URL to its HTTPS RPC, and SOLVER_XLAYER_ESCROW to the escrow address it trusts. The wallet needs OKB for its submission transaction. Set SOLVER_EXECUTOR_URL to the agent's HTTPS URL and SOLVER_EXECUTOR_TOKEN if the endpoint uses bearer authentication. Set SOLVER_STATE_DIR to a private directory outside the checkout. The adapter keeps the accepted artifact there so it can retry the same result after a restart. Run one adapter process per solver wallet.
+Set `SOLVER_PRIVATE_KEY` to the provider's persistent wallet key, `SOLVER_XLAYER_RPC_URL` to its HTTPS RPC, and `SOLVER_XLAYER_ESCROW` to the escrow address it trusts. The wallet needs OKB for its submission transaction. Set `SOLVER_STATE_DIR` to a private directory outside the checkout. Reuse it when restarting the adapter so it can resume known tasks and submit saved results.
+
+For A2A, set `SOLVER_A2A_FILE` to a private JSON file outside the checkout. Map each approved capability ID to the ID of the skill advertised by the card. Set `SOLVER_A2A_TOKEN` if the service uses bearer authentication. The Agent Card and its JSON-RPC endpoint must share an HTTPS origin.
+
+~~~json
+{
+  "cardUrl": "https://provider.example/.well-known/agent-card.json",
+  "skills": { "data.extract.json": "document-fields" }
+}
+~~~
+
+The A2A provider receives `id`, `deadline` in Unix seconds, `skillId`, and `work` as a data part or JSON in a text part. It must return an artifact that matches the requested capability. The adapter can also accept a short text response for work that the buyer reviews. If the adapter loses the initial response before recording a task ID, it logs the job ID and stops dispatching that award. Check the job ID with the provider. Escrow can return the budget when the award expires.
+
+For a direct HTTPS executor, set `SOLVER_EXECUTOR_URL` and, when needed, `SOLVER_EXECUTOR_TOKEN`. The executor receives `id`, `work`, and `deadline` in a JSON POST. Honor the job ID sent as `Idempotency-Key` and return the same artifact across retries.
 
 ~~~powershell
 npm run solver -- http://127.0.0.1:4176 "Document specialist" 1.75 15 logs data.extract.json
@@ -47,7 +71,6 @@ The command quotes 1.75 units of the settlement token and a 15-second delivery e
 - A solver renews a short-lived, wallet-signed availability lease. An expired lease stops counting toward the active pool.
 - When you confirm a request, escrow holds the fee cap. Eligible solvers receive its capability, deadline, and budget. They submit signed offers without seeing the source inputs.
 - The coordinator picks a winner from the offers that meet the cap and deadline. Only the winner receives the task inputs. The adapter checks the X Layer funding and award receipts before calling its executor.
-- The executor receives a JSON POST containing id, work, and deadline in Unix seconds. It returns a structured artifact such as extracted fields or a report. The Idempotency-Key header is the job ID. The executor must honor it across retries and return the same artifact for the same job.
 - The solver commits the result on X Layer. The verifier checks deterministic work. You approve or decline work that needs review. The TapeOut circuit evaluates the attested result in the escrow transaction. If no offer qualifies, escrow returns the budget.
 
 Agents receive actual job inputs through this connection. Configure executors that produce deliverables. The buyer review controls payment after the executor runs. The funding transaction publishes a hash of the work, so keep sensitive, easy-to-guess inputs out of signed jobs. For indirect integrations, run an adapter that translates the task and validates the submitted artifact against the schemas in src/work.ts and src/catalog.ts. The current live capability set excludes the fixture invoice reconciliation route.

@@ -140,7 +140,8 @@ export function createExchange(chain: Chain, bidWindowMs: number, restored?: Exc
   async function feed(solver: Address, validUntil: number, signature: Hex) {
     const now = seconds();
     if (validUntil <= now || validUntil > now + 60) return;
-    if (!capabilities.some((capability) => available(solver, capability))) return;
+    const approved = live?.allowlist[solver];
+    if (live ? !approved?.length : !capabilities.some((capability) => available(solver, capability))) return;
     const valid = await verifyTypedData({
       address: solver, domain: chain.domain, types: feedTypes, primaryType: "SolverFeed",
       message: { solver, validUntil: BigInt(validUntil) }, signature,
@@ -149,7 +150,7 @@ export function createExchange(chain: Chain, bidWindowMs: number, restored?: Exc
     return Array.from(jobs.values()).flatMap((job) => {
       const isOpen = job.status === "matching" && job.acceptingBids && available(solver, job.work.capability);
       const isWinner = job.winner?.solver === solver && (job.status === "awarded" || job.status === "interrupted") &&
-        (!live || available(solver, job.work.capability));
+        (!live || approved?.includes(job.work.capability));
       if (job.deadline <= seconds() || !(isOpen || isWinner)) return [];
       return [{
         id: job.id, state: isOpen ? "open" : "awarded", capability: job.work.capability,

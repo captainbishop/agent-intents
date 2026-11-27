@@ -1,0 +1,105 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { createA2aProvider, inspectAgentCard } from "../src/a2a.ts";
+import { extractCapability } from "../src/work.ts";
+import type { Capability } from "../src/work.ts";
+
+const cardUrl = "https://swarm.example/.well-known/agent-card.json";
+const card = {
+  name: "Document swarm", url: "https://swarm.example/a2a", protocolVersion: "0.3.0",
+  defaultInputModes: ["application/json"], defaultOutputModes: ["application/json"],
+  skills: [{ id: "document-fields", name: "Document fields" }],
+};
+const settings = { cardUrl, skills: { [extractCapability]: "document-fields" } };
+const capabilities: Capability[] = [extractCapability];
+const work = { capability: extractCapability, document: "Project: Atlas\nRelease: 2.1\nOwner: Ada" } as const;
+const job = () => ({ id: "0x" + "7".repeat(64), deadline: Math.floor(Date.now() / 1000) + 30, buyerReview: false });
+const artifact = { kind: "fields", fields: { project: "Atlas", release: "2.1", owner: "Ada" } };
+const remoteTask = { kind: "task", id: "task-01", contextId: "context-01" };
+
+test("the A2A card must advertise the approved skill and a same-origin endpoint", async ({ mock }) => {
+  const fetchCard = mock.method(globalThis, "fetch", async () => Response.json({ ...card, skills: [] }));
+  await assert.rejects(createA2aProvider(settings, capabilities).refresh(), /does not advertise/);
+  fetchCard.mock.mockImplementation(async () => Response.json({ ...card, url: "https://other.example/a2a" }));
+  await assert.rejects(inspectAgentCard(cardUrl), /same-origin/);
+  fetchCard.mock.mockImplementation(async () => Response.json({
+    ...card, additionalInterfaces: [{ url: "http://other.example/a2a", transport: "JSONRPC" }],
+  }));
+  assert.equal((await inspectAgentCard(cardUrl)).endpoint.href, card.url);
+});
+
+test("the adapter resumes the awarded A2A task and preserves its exact deliverable across restarts", async ({ mock }) => {
+  const directory = await mkdtemp(join(tmpdir(), "agent-intents-a2a-"));
+  const dispatch = join(directory, "dispatch.json");
+  const request = job();
+  const methods: string[] = [];
+  let disconnected = true;
+  let cardAvailable = true;
+  mock.method(globalThis, "fetch", async (url: URL, init?: RequestInit) => {
+    if (!init?.method) return cardAvailable ? Response.json(card) : new Response(null, { status: 503 });
+    assert.equal(url.href, card.url);
+    const body = JSON.parse(String(init.body));
+    methods.push(body.method);
+    if (body.method === "message/send") {
+      assert.equal(body.params.message.messageId, request.id);
+      assert.deepEqual(body.params.message.parts[0].data, {
+        id: request.id, deadline: request.deadline, skillId: "document-fields", work,
+      });
+      return Response.json({ jsonrpc: "2.0", id: body.id, result: { ...remoteTask, status: { state: "working" } } });
+    }
+    assert.equal(body.method, "tasks/get");
+    assert.equal(body.params.id, remoteTask.id);
+    if (disconnected) return new Response(null, { status: 503 });
+    return Response.json({ jsonrpc: "2.0", id: body.id, result: {
+      ...remoteTask, status: { state: "completed" }, artifacts: [{ parts: [{ kind: "data", data: artifact }] }],
+    } });
+  });
+  try {
+    await assert.rejects(createA2aProvider(settings, capabilities).execute(request, work, dispatch), /503/);
+    disconnected = false;
+    cardAvailable = false;
+    assert.deepEqual(await createA2aProvider(settings, capabilities).execute(request, work, dispatch), artifact);
+    assert.deepEqual(await createA2aProvider(settings, capabilities).execute(request, work, dispatch), artifact);
+    assert.deepEqual(methods, ["message/send", "tasks/get", "tasks/get"]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("the adapter rejects an artifact for a different capability", async ({ mock }) => {
+  const directory = await mkdtemp(join(tmpdir(), "agent-intents-a2a-"));
+  mock.method(globalThis, "fetch", async (_url: URL, init?: RequestInit) => {
+    if (!init?.method) return Response.json(card);
+    const { id } = JSON.parse(String(init.body));
+    return Response.json({ jsonrpc: "2.0", id, result: {
+      kind: "message", role: "agent", parts: [{ kind: "data", data: { kind: "report", rows: [{ label: "Answer", value: "Atlas" }] } }],
+    } });
+  });
+  try {
+    await assert.rejects(createA2aProvider(settings, capabilities).execute(job(), work, join(directory, "dispatch.json")), /valid deliverable/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("an uncertain A2A send is never replayed as a new task", async ({ mock }) => {
+  const directory = await mkdtemp(join(tmpdir(), "agent-intents-a2a-"));
+  const dispatch = join(directory, "dispatch.json");
+  const request = job();
+  let sends = 0;
+  mock.method(globalThis, "fetch", async (_url: URL, init?: RequestInit) => {
+    if (!init?.method) return Response.json(card);
+    sends++;
+    throw new Error("Connection closed");
+  });
+  try {
+    await assert.rejects(createA2aProvider(settings, capabilities).execute(request, work, dispatch), /Connection closed/);
+    await assert.rejects(createA2aProvider(settings, capabilities).execute(request, work, dispatch), /prior dispatch is unresolved/);
+    assert.equal(sends, 1);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

@@ -172,6 +172,10 @@ export function checkArtifact(work: Work, artifact: Artifact) {
   }
 }
 
+export function acceptsArtifact(work: Work, artifact: Artifact) {
+  return requiredReview(work) ? artifact.kind === "report" : checkArtifact(work, artifact) !== undefined;
+}
+
 function solveExpression(work: ExpressionWork): Program | undefined {
   const bases: Program[] = [
     [{ op: "input" }],

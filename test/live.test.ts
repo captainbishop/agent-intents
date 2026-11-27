@@ -4,15 +4,85 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { randomUUID } from "node:crypto";
+import { setTimeout as wait } from "node:timers/promises";
+import type { Address } from "viem";
 import { startChain } from "../src/chain.ts";
 import { createExchange, DuplicateRequest, NoAvailableSolver } from "../src/exchange.ts";
+import type { ExchangeSnapshot } from "../src/exchange.ts";
 import { loadLiveConfiguration } from "../src/live-chain.ts";
 import { openLiveState } from "../src/live-state.ts";
-import { feedTypes, leaseTypes, seconds } from "../src/solver-protocol.ts";
+import { bidTypes, feedTypes, leaseTypes, seconds } from "../src/solver-protocol.ts";
+import type { SolverOffer } from "../src/solver-protocol.ts";
 import { expressionCapability, extractCapability } from "../src/work.ts";
+import type { Capability } from "../src/work.ts";
 
 test("live startup requires an explicit deployment instead of falling back to fixtures", async () => {
   await assert.rejects(loadLiveConfiguration({}), /Live workspace configuration.*XLAYER_ESCROW/);
+});
+
+test("a winning provider can recover its work after restart before its availability lease is renewed", async () => {
+  const chain = await startChain();
+  const [first, second] = chain.solvers;
+  const allowlist: Record<Address, Capability[]> = { [first.address]: [extractCapability], [second.address]: [extractCapability] };
+  let checkpoint: ExchangeSnapshot | undefined;
+  const market = createExchange(chain, 1200, undefined, {
+    allowlist, save: (value) => { checkpoint = structuredClone(value); },
+  });
+  try {
+    const validUntil = seconds() + 45;
+    for (const [index, account] of [first, second].entries()) {
+      const lease = { solver: account.address, capability: extractCapability, name: "Provider " + (index + 1), validUntil } as const;
+      const signature = await account.signTypedData({
+        domain: chain.domain, types: leaseTypes, primaryType: "SolverLease",
+        message: { ...lease, validUntil: BigInt(validUntil) },
+      });
+      assert.equal(await market.register({ ...lease, signature }), true);
+    }
+    const work = { capability: extractCapability, document: "Project: Haven\nRelease: 9.1\nOwner: Folake" } as const;
+    const { id } = await market.create(work, "5.00", 3, "balanced");
+    const job = market.get(id);
+    assert.ok(job);
+    for (const [index, account] of [first, second].entries()) {
+      const offer: Omit<SolverOffer, "signature"> = {
+        solver: account.address, fee: BigInt(index + 1) * 1_000_000n, etaSeconds: 10, validUntil: job.deadline,
+      };
+      const signature = await account.signTypedData({
+        domain: chain.domain, types: bidTypes, primaryType: "Bid",
+        message: { ...offer, intentId: id, validUntil: BigInt(offer.validUntil) },
+      });
+      assert.equal(await market.bid(id, { ...offer, signature }), true);
+    }
+    for (let attempt = 0; !market.get(id)?.award; attempt++) {
+      if (attempt === 60) assert.fail("The winning offer was not awarded.");
+      await wait(100);
+    }
+    assert.equal(market.get(id)?.winner?.solver, first.address);
+    assert.ok(checkpoint);
+    const restored = createExchange(chain, 1200, checkpoint, { save() {}, allowlist });
+    const revoked = createExchange(chain, 1200, checkpoint, { save() {}, allowlist: { [first.address]: [expressionCapability] } });
+    try {
+      const expires = seconds() + 45;
+      const proof = (account: typeof first) => account.signTypedData({
+        domain: chain.domain, types: feedTypes, primaryType: "SolverFeed",
+        message: { solver: account.address, validUntil: BigInt(expires) },
+      });
+      const winnerProof = await proof(first);
+      const losingProof = await proof(second);
+      assert.equal(restored.eligible, 0);
+      const jobs = await restored.feed(first.address, expires, winnerProof);
+      assert.equal(jobs?.[0].state, "awarded");
+      assert.deepEqual(jobs?.[0].work, work);
+      assert.deepEqual(await restored.feed(second.address, expires, losingProof), []);
+      assert.deepEqual(await revoked.feed(first.address, expires, winnerProof), []);
+      assert.equal(await restored.feed(first.address, expires, losingProof), undefined);
+    } finally {
+      await restored.stop();
+      await revoked.stop();
+    }
+  } finally {
+    await market.stop();
+    chain.stop();
+  }
 });
 
 test("the live exchange filters leases, hides work before award, and journals idempotent requests", async () => {

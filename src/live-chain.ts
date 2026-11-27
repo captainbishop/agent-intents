@@ -8,6 +8,7 @@ import { RevertedTransaction, escrowAbi, tokenAbi } from "./chain.ts";
 import { buildAcceptancePolicy, policyInput } from "./policy.ts";
 import { capabilitySchema, invoiceCapability } from "./work.ts";
 import { isRepositoryPath } from "./live-state.ts";
+import { logBlockRanges } from "./xlayer-rpc.ts";
 
 const address = z.string().refine((value) => isAddress(value) && !isAddressEqual(value, zeroAddress))
   .transform((value) => getAddress(value));
@@ -130,11 +131,10 @@ export async function connectLiveChain(config: z.output<typeof configuration>) {
     const finalized = head > 0n ? head - 1n : 0n;
     const kinds = ["IntentOpened", "SolverAwarded", "JobClosed"] as const;
     const [events, block] = await Promise.all([Promise.all(kinds.map(async (name) => {
-      for (let fromBlock = startBlock; fromBlock <= finalized; fromBlock += 1500n) {
-        const toBlock = fromBlock + 1499n < finalized ? fromBlock + 1499n : finalized;
+      for (const range of logBlockRanges(startBlock, finalized)) {
         const logs = await publicClient.getContractEvents({
           address: escrow, abi: escrowAbi, eventName: name, args: { id },
-          fromBlock, toBlock, strict: true,
+          ...range, strict: true,
         });
         if (logs.length) return logs[0];
       }

@@ -1,5 +1,5 @@
 import { setTimeout as wait } from "node:timers/promises";
-import { readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { readFile, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { z } from "zod";
@@ -11,9 +11,12 @@ import type { Address, Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { bidTypes, feedTypes, identifyPayment, leaseTypes, matchesOpenedReceipt, seconds, submitAbi, submittedEvent, transferEvent } from "../src/solver-protocol.ts";
 import type { SolverResult } from "../src/solver-protocol.ts";
-import { artifactSchema, capabilitySchema, identifyArtifact, invoiceCapability, requiredReview, solveArtifact, workCommitment } from "../src/work.ts";
+import { acceptsArtifact, artifactSchema, capabilitySchema, identifyArtifact, invoiceCapability, requiredReview, solveArtifact, workCommitment } from "../src/work.ts";
 import type { Work } from "../src/work.ts";
 import { commissionWorkSchema, reportSchema } from "../src/catalog.ts";
+import { A2aDispatchStopped, createA2aProvider } from "../src/a2a.ts";
+import { providerJson } from "../src/provider-http.ts";
+import { logBlockRanges } from "../src/xlayer-rpc.ts";
 
 const [coordinator, name = "Independent Solver", fee = "2.75", eta = "25", strategy = "logs", advertised = invoiceCapability] = process.argv.slice(2);
 const capabilityList = [...new Set(advertised.split(","))].map((item) => capabilitySchema.parse(item));
@@ -54,8 +57,11 @@ const supplied = suppliedFile ? z.object({ work: commissionWorkSchema, artifact:
   .parse(JSON.parse(await readFile(suppliedFile, "utf8"))) : undefined;
 const executor = live || (fixtures && process.argv.includes("--integration-executor")) ? process.env.SOLVER_EXECUTOR_URL : undefined;
 const executorUrl = executor ? new URL(executor) : undefined;
+const a2aFile = live ? process.env.SOLVER_A2A_FILE : undefined;
+if (executorUrl && a2aFile) throw new Error("Configure one executor per solver wallet.");
+const hasExecutor = Boolean(executorUrl || a2aFile);
 for (const capability of capabilityList) {
-  if (capability.startsWith("commission.") && !executorUrl && capability !== supplied?.work.capability) {
+  if (capability.startsWith("commission.") && !hasExecutor && capability !== supplied?.work.capability) {
     throw new Error("Connect an executor for this capability.");
   }
 }
@@ -64,12 +70,20 @@ if ((!live && !fixtures) || !rpcUrl ||
   (live ? !/^https:\/\//i.test(rpcUrl) : !/^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(rpcUrl))) {
   throw new Error("Configure the solver RPC for the coordinator’s chain.");
 }
-if (live && (!configuredKey || !executorUrl || supplied || capabilityList.includes(invoiceCapability))) {
+if (live && (!configuredKey || !hasExecutor || supplied || capabilityList.includes(invoiceCapability))) {
   throw new Error("Live solvers need a persistent wallet, supported capabilities, and an agent executor.");
 }
 const configuredState = process.env.SOLVER_STATE_DIR;
 if (live && !configuredState) throw new Error("Set SOLVER_STATE_DIR to a private directory outside the repository.");
 const solverState = live && configuredState ? (await import("../src/live-state.ts")).privateStateDirectory(configuredState) : undefined;
+let swarm: ReturnType<typeof createA2aProvider> | undefined;
+if (a2aFile) {
+  const path = await realpath(a2aFile);
+  if ((await import("../src/live-state.ts")).isRepositoryPath(path)) {
+    throw new Error("Keep the provider configuration outside the repository.");
+  }
+  swarm = createA2aProvider(JSON.parse(await readFile(path, "utf8")), capabilityList, process.env.SOLVER_A2A_TOKEN);
+}
 const pinnedEscrow = process.env.SOLVER_XLAYER_ESCROW;
 if (live && (!pinnedEscrow || !isAddress(pinnedEscrow) || !isAddressEqual(pinnedEscrow, catalog.escrow))) {
   throw new Error("The coordinator escrow does not match SOLVER_XLAYER_ESCROW.");
@@ -91,16 +105,18 @@ const wallet = createWalletClient({ chain, transport, account: signer });
 const domain = { name: "AgentIntents", version: "1", chainId: catalog.chainId, verifyingContract: getAddress(catalog.escrow) };
 const bids = new Map<Hex, number>();
 const submissions = new Map<Hex, { result: SolverResult; expires: number }>();
+const stoppedDispatches = new Map<Hex, number>();
 const committedSpecs = new Map<Hex, Hex>();
-const verifiedAwards = new Set<Hex>();
+const verifiedAwards = new Map<Hex, bigint>();
 const generated = new Map<Hex, z.infer<typeof artifactSchema>>();
 const transferAbi = parseAbi(["function transfer(address to, uint256 amount) returns (bool)"]);
 const awardAbi = parseAbi(["event SolverAwarded(bytes32 indexed id, address indexed solver, uint256 fee)"]);
 let nextHeartbeat = 0;
 let leaseRequest: Promise<void> | undefined;
-let feedHeaders: Record<string, string> = {};
+let feedProof: { headers: Record<string, string>; validUntil: number } | undefined;
 
 async function register() {
+  await swarm?.refresh();
   const validUntil = seconds() + 45;
   await Promise.all(capabilityList.map(async (capability) => {
     const terms = { solver, name: name.trim(), capability };
@@ -110,15 +126,24 @@ async function register() {
     const response = await request("/api/solvers", { ...terms, validUntil, signature });
     if (!response.ok) throw new Error("Coordinator declined the signed availability lease");
   }));
-  const feedSignature = await signer.signTypedData({
+}
+
+async function signedFeedHeaders() {
+  if (feedProof && feedProof.validUntil > seconds() + 20) return feedProof.headers;
+  const validUntil = seconds() + 45;
+  const signature = await signer.signTypedData({
     domain, types: feedTypes, primaryType: "SolverFeed", message: { solver, validUntil: BigInt(validUntil) },
   });
-  feedHeaders = { "X-Solver-Expires": String(validUntil), "X-Solver-Proof": feedSignature };
-  nextHeartbeat = seconds() + 12;
+  const headers = { "X-Solver-Expires": String(validUntil), "X-Solver-Proof": signature };
+  feedProof = { headers, validUntil };
+  return headers;
 }
 
 function refreshLease() {
-  leaseRequest ??= register().finally(() => { leaseRequest = undefined; });
+  leaseRequest ??= register().finally(() => {
+    nextHeartbeat = seconds() + 12;
+    leaseRequest = undefined;
+  });
   return leaseRequest;
 }
 
@@ -142,7 +167,7 @@ function deliverable(work: Work) {
 }
 
 async function requestDeliverable(job: QueueItem, work: Work) {
-  if (!executorUrl) return deliverable(work);
+  if (!hasExecutor) return deliverable(work);
   const previous = generated.get(job.id);
   if (previous) return previous;
   if (!/^0x[\da-f]{64}$/.test(job.id)) return;
@@ -151,38 +176,26 @@ async function requestDeliverable(job: QueueItem, work: Work) {
     const stored = await readFile(artifactPath, "utf8").catch((error: NodeJS.ErrnoException) => {
       if (error.code !== "ENOENT") throw error;
     });
-    if (stored) return artifactSchema.parse(JSON.parse(stored));
+    if (stored) {
+      const artifact = artifactSchema.parse(JSON.parse(stored));
+      if (!acceptsArtifact(work, artifact)) throw new Error("The saved deliverable does not match this job.");
+      return artifact;
+    }
   }
+  if (swarm && artifactPath) return swarm.execute(job, work, artifactPath + ".a2a.json");
   const timeLeft = (job.deadline - seconds() - 5) * 1000;
   if (timeLeft <= 0) return;
   const token = live ? process.env.SOLVER_EXECUTOR_TOKEN : undefined;
   try {
-    const response = await fetch(executorUrl, {
-      method: "POST", redirect: "error", signal: AbortSignal.timeout(timeLeft),
-      headers: { "Content-Type": "application/json", "Idempotency-Key": job.id,
-        ...(token ? { Authorization: "Bearer " + token } : {}) },
-      body: JSON.stringify({ id: job.id, work, deadline: job.deadline }),
-    });
-    if (!response.ok || !response.body) {
-      await response.body?.cancel();
-      throw new Error("The agent did not return a deliverable.");
-    }
-    const stream = response.body.getReader();
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    try {
-      while (true) {
-        const { value, done } = await stream.read();
-        if (done) break;
-        total += value.length;
-        if (total > 48_000) throw new Error("The agent response is too large.");
-        chunks.push(value);
-      }
-    } finally {
-      await stream.cancel();
-    }
-    const artifact = artifactSchema.parse(JSON.parse(Buffer.concat(chunks).toString("utf8")));
-    if (job.buyerReview && artifact.kind !== "report") throw new Error("Reviewed work requires a report.");
+    const result = executorUrl ? await providerJson(executorUrl, {
+        method: "POST", signal: AbortSignal.timeout(timeLeft),
+        headers: { "Content-Type": "application/json", "Idempotency-Key": job.id,
+          ...(token ? { Authorization: "Bearer " + token } : {}) },
+        body: JSON.stringify({ id: job.id, work, deadline: job.deadline }),
+      }) : undefined;
+    if (result === undefined) return;
+    const artifact = artifactSchema.parse(result);
+    if (!acceptsArtifact(work, artifact)) throw new Error("The deliverable does not match this job.");
     if (artifactPath) {
       const temporary = artifactPath + "." + randomUUID() + ".tmp";
       try {
@@ -201,8 +214,9 @@ async function requestDeliverable(job: QueueItem, work: Work) {
 
 async function quote(job: QueueItem) {
   if (bids.has(job.id) || quotedFee > BigInt(job.maxFee) || seconds() + etaSeconds + 1 >= job.deadline) return;
-  if (!executorUrl && (!job.work || (job.work.capability !== invoiceCapability && !deliverable(job.work)))) return;
+  if (!hasExecutor && (!job.work || (job.work.capability !== invoiceCapability && !deliverable(job.work)))) return;
   if (!await verifiedWork(job)) return;
+  await swarm?.refresh();
   const offer = { intentId: job.id, solver, fee: quotedFee, etaSeconds, validUntil: BigInt(job.deadline) };
   const signature = await signer.signTypedData({ domain, types: bidTypes, primaryType: "Bid", message: offer });
   const response = await request("/api/intents/" + job.id + "/bids", {
@@ -249,22 +263,27 @@ async function deliver(job: QueueItem) {
   let record = submissions.get(job.id);
   if (!record) {
     if (!await verifiedWork(job)) return;
-    if (executorUrl && !verifiedAwards.has(job.id)) {
+    if (hasExecutor && !verifiedAwards.has(job.id)) {
       if (!job.award) return;
       const receipt = await client.getTransactionReceipt({ hash: job.award });
       if (receipt.status !== "success" || !parseEventLogs({ abi: awardAbi, logs: receipt.logs }).some((log) =>
         isAddressEqual(log.address, catalog.escrow) && log.args.id === job.id && isAddressEqual(log.args.solver, solver))) return;
-      verifiedAwards.add(job.id);
+      verifiedAwards.set(job.id, receipt.blockNumber);
     }
     const artifact = work.capability === invoiceCapability ? undefined : await requestDeliverable(job, work);
     const evidence = work.capability === invoiceCapability ? await discoverPayment(job) : artifact ? { artifact } : undefined;
     if (!evidence) return;
     const resultId = "artifact" in evidence ? identifyArtifact(job.id, evidence.artifact) :
       identifyPayment(evidence.transaction, evidence.logIndex);
-    const existing = await client.getLogs({
-      address: catalog.escrow, event: submittedEvent, args: { id: job.id, resultId }, fromBlock: BigInt(job.startBlock),
-    });
-    const submission = existing[0]?.transactionHash ?? await wallet.writeContract({
+    let existing: Hex | undefined;
+    const from = verifiedAwards.get(job.id) ?? BigInt(job.startBlock);
+    for (const range of logBlockRanges(from, await client.getBlockNumber({ cacheTime: 0 }))) {
+      const [submitted] = await client.getLogs({
+        address: catalog.escrow, event: submittedEvent, args: { id: job.id, resultId }, ...range,
+      });
+      if (submitted?.transactionHash) { existing = submitted.transactionHash; break; }
+    }
+    const submission = existing ?? await wallet.writeContract({
       address: catalog.escrow, abi: submitAbi, functionName: "submit", args: [job.id, resultId],
     });
     record = { result: { ...evidence, submission }, expires: job.deadline };
@@ -291,17 +310,26 @@ console.log(name + " · " + solver);
 let delivery: Promise<void> | undefined;
 while (!shuttingDown) {
   try {
-    if (seconds() >= nextHeartbeat) await refreshLease();
-    const feedResponse = await request("/api/solvers/" + solver + "/jobs", undefined, feedHeaders);
-    if (feedResponse.status === 403) { nextHeartbeat = 0; }
+    if (seconds() >= nextHeartbeat) {
+      if (swarm) void refreshLease().catch(reportRetry);
+      else await refreshLease();
+    }
+    const feedResponse = await request("/api/solvers/" + solver + "/jobs", undefined, await signedFeedHeaders());
+    if (!live && feedResponse.status === 403) { nextHeartbeat = 0; }
     if (feedResponse.ok) {
       const jobs = await feedResponse.json() as QueueItem[];
       const eligible = jobs.filter((job) => capabilityList.includes(job.capability));
       const open = eligible.filter((job) => job.state === "open");
-      const awarded = eligible.filter((job) => job.state === "awarded");
-      if (executorUrl) {
+      const awarded = eligible.filter((job) => job.state === "awarded" && !stoppedDispatches.has(job.id));
+      if (hasExecutor) {
         if (!delivery && awarded.length) {
-          delivery = deliver(awarded[0]).catch(reportRetry).finally(() => { delivery = undefined; });
+          const job = awarded[0];
+          delivery = deliver(job).catch((error: unknown) => {
+            if (error instanceof A2aDispatchStopped) {
+              stoppedDispatches.set(job.id, job.deadline);
+              console.error(name + " · " + job.id + " · " + error.message);
+            } else reportRetry(error);
+          }).finally(() => { delivery = undefined; });
         } else if (!delivery && open.length && !open.some((job) => bids.has(job.id))) {
           await quote(open[0]).catch(reportRetry);
         }
@@ -318,6 +346,7 @@ while (!shuttingDown) {
       verifiedAwards.delete(id);
     }
     for (const [id, record] of submissions) if (record.expires <= now) submissions.delete(id);
+    for (const [id, deadline] of stoppedDispatches) if (deadline <= now) stoppedDispatches.delete(id);
     await wait(live ? 1000 : 120);
   } catch (error) {
     reportRetry(error);

@@ -162,7 +162,7 @@ export async function startApplication({ port = 4176, bidWindowMs, xlayerFork = 
         });
         if (!proof.success) return json(response, 403, { error: "Provide a signed feed request." });
         const jobs = await exchange.feed(getAddress(solverFeed[1].toLowerCase()), proof.data.validUntil, proof.data.signature);
-        return jobs ? json(response, 200, jobs) : json(response, 403, { error: "Refresh the solver lease." });
+        return jobs ? json(response, 200, jobs) : json(response, 403, { error: "Solver feed access denied." });
       }
       if (method === "POST" && path === "/api/intents") {
         const body = await readJson(request).catch(() => undefined);
