@@ -31,6 +31,16 @@ The sample expression solvers fit constant and linear formulas and scaled absolu
 
 Expand **Transaction receipts** to copy the funding, award, payment, and settlement references. Copy the processor address, circuit ID, and netlist hash from **Contract and circuit details**.
 
+### Keep a local session
+
+```powershell
+npm run dev -- --session-dir ../agent-intents-local/session
+```
+
+Stop the coordinator normally with Ctrl+C and use the same command to reopen it. The offline session keeps jobs, solver history, and the local chain in a single checkpoint. A job that was awaiting buyer review can still be approved using its existing review receipt. Open auctions get a fresh matching window within the original signed deadline.
+
+Once the browser receives the job receipt, the same browser profile and exact local URL can recover the buyer's last job and review access. Clearing that site's browser data also clears its review access. Session files contain job inputs and local test keys, so keep them outside the repository. The checkpoint is saved on graceful shutdown. After an unexpected termination, recovery starts from the last saved checkpoint. A stale `session.lock` can be removed after confirming the previous coordinator has stopped. Saved sessions use the offline local chain.
+
 ## How matching works
 
 An eligible bid needs a live solver lease, a signature for this job, a fee within the cap, and a promised delivery time that fits the deadline. The coordinator ranks the remaining bids against the buyer's signed priority. The workspace shows the ranked quotes and weights when the auction closes.

@@ -33,7 +33,11 @@ const invoiceTask = "invoice.reconcile";
 const extractTask = "data.extract.json";
 const expressionTask = "code.implement.expression";
 const activeStatuses = ["matching", "awarded", "verifying", "awaiting_review", "interrupted"];
-const reviewKeyName = "agent-intents.review-key";
+let jobStorage = sessionStorage;
+let storagePrefix = "agent-intents.";
+const activeJobKey = () => storagePrefix + "active-job";
+const reviewKeyName = (id) => storagePrefix + "review-key." + id;
+const savedReviewKey = (id) => jobStorage.getItem(reviewKeyName(id));
 
 const escape = (input) => String(input ?? "").replace(/[&<>"']/g, (key) => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
@@ -270,10 +274,12 @@ function render(job) {
     $("review-deadline").textContent = "Review by " + deadline + ". Escrow refunds after the deadline.";
     $("review-source").textContent = context?.source ?? "Signed inputs unavailable.";
     $("review-checklist").innerHTML = (context?.checklist ?? job.checklist).map((item) => "<li>" + escape(item) + "</li>").join("");
-    const key = sessionStorage.getItem(reviewKeyName);
+    const key = savedReviewKey(job.id);
     for (const button of reviewPanel.querySelectorAll("button")) button.disabled = reviewPending || !key || !context;
     if (!key || !context) {
-      $("review-error").textContent = !key ? "Open the browser tab that submitted this job to review it." : "Loading the signed inputs…";
+      $("review-error").textContent = !key ?
+        (jobStorage === localStorage ? "Review access needs the original browser profile and local URL." :
+          "Open the browser tab that submitted this job to review it.") : "Loading the signed inputs…";
       $("review-error").hidden = false;
     } else if (!reviewPending) {
       $("review-error").hidden = true;
@@ -293,7 +299,7 @@ async function poll(id) {
     const job = await api("/api/intents/" + id);
     if (currentJob !== id) return;
     if (job.buyerReview && !job.settlement && reviewContext?.id !== id) {
-      const key = sessionStorage.getItem(reviewKeyName);
+      const key = savedReviewKey(id);
       if (key) {
         const signed = await api("/api/intents/" + id + "/review", { headers: { "X-Review-Key": key } }).catch(() => undefined);
         if (currentJob !== id) return;
@@ -317,14 +323,15 @@ async function poll(id) {
       setError();
     }
     render(job);
+    if (!activeStatuses.includes(job.status)) jobStorage.removeItem(reviewKeyName(id));
     if (activeStatuses.includes(job.status)) {
       pollTimer = setTimeout(() => void poll(id), ["interrupted", "awaiting_review"].includes(job.status) ? 1500 : 300);
     }
   } catch (error) {
     if (currentJob !== id) return;
     if (error.status === 404) {
-      sessionStorage.removeItem("agent-intents.active-job");
-      sessionStorage.removeItem(reviewKeyName);
+      if (jobStorage.getItem(activeJobKey()) === id) jobStorage.removeItem(activeJobKey());
+      jobStorage.removeItem(reviewKeyName(id));
       currentJob = undefined;
       restoringJob = false;
       fields.disabled = false;
@@ -372,9 +379,8 @@ form.addEventListener("submit", async (event) => {
       }),
     });
     currentJob = id;
-    sessionStorage.setItem("agent-intents.active-job", id);
-    if (reviewKey) sessionStorage.setItem(reviewKeyName, reviewKey);
-    else sessionStorage.removeItem(reviewKeyName);
+    jobStorage.setItem(activeJobKey(), id);
+    if (reviewKey) jobStorage.setItem(reviewKeyName(id), reviewKey);
     $("review-error").hidden = true;
     await poll(id);
     $("activity-title").focus();
@@ -398,7 +404,8 @@ document.addEventListener("click", async (event) => {
     $("capability").focus();
   }
   if (target.dataset.review && currentJob && !reviewPending) {
-    const reviewKey = sessionStorage.getItem(reviewKeyName);
+    const id = currentJob;
+    const reviewKey = savedReviewKey(id);
     if (!reviewKey) return;
     const errorBox = $("review-error");
     const buttons = $("review-panel").querySelectorAll("button");
@@ -406,12 +413,12 @@ document.addEventListener("click", async (event) => {
     for (const button of buttons) button.disabled = true;
     errorBox.hidden = true;
     try {
-      const job = await api("/api/intents/" + currentJob + "/review", {
+      const job = await api("/api/intents/" + id + "/review", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ accept: target.dataset.review === "accept", reviewKey }),
       });
-      sessionStorage.removeItem(reviewKeyName);
+      jobStorage.removeItem(reviewKeyName(id));
       render(job);
       $("activity-title").focus();
     } catch (error) {
@@ -448,6 +455,10 @@ document.addEventListener("click", async (event) => {
 
 try {
   const config = await api("/api/catalog");
+  if (config.sessionId) {
+    jobStorage = localStorage;
+    storagePrefix += config.sessionId + ".";
+  }
   availabilityByTask = config.availability;
   definitions = new Map(config.catalog.map((definition) => [definition.id, definition]));
   checklistDefaults = config.defaultChecklist;
@@ -495,7 +506,7 @@ try {
   $("invoice-vendor").textContent = config.invoice.vendor;
   $("invoice-value").textContent = "$" + config.invoice.expected;
   const onFork = config.processorSource === "xlayer-fork";
-  $("environment-label").textContent = onFork ? "X Layer local fork" : "Local demo";
+  $("environment-label").textContent = onFork ? "X Layer local fork" : config.savesOnShutdown ? "Saved local session" : "Local demo";
   $("network-chain").textContent = onFork ? "X Layer fork · TapeOut" : "Chain " + config.chainId + " · TAP-02";
   $("network-data").innerHTML = address("Escrow address", config.escrow) +
     address(onFork ? "TapeOut processor" : "Local processor address", config.processor) +
@@ -504,8 +515,11 @@ try {
     value("Circuit", "#" + config.circuitId + " · " + config.gates + " NAND gates") +
     address("Netlist hash", config.netlistHash);
   submit.disabled = false;
-  const saved = sessionStorage.getItem("agent-intents.active-job");
+  const saved = jobStorage.getItem(activeJobKey());
   if (saved) {
+    const previousKey = jobStorage.getItem("agent-intents.review-key");
+    if (previousKey && !savedReviewKey(saved)) jobStorage.setItem(reviewKeyName(saved), previousKey);
+    if (previousKey) jobStorage.removeItem("agent-intents.review-key");
     currentJob = saved;
     restoringJob = true;
     fields.disabled = true;

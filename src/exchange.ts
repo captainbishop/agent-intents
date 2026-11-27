@@ -49,6 +49,8 @@ type Job = {
   acceptingBids: boolean;
   refundPromise?: Promise<boolean>;
   expiryTimer?: NodeJS.Timeout;
+  auctionTimer?: NodeJS.Timeout;
+  auctionClosesAt?: number;
   verification?: Promise<boolean>;
   ranking?: RankedOffer[];
   winner?: RankedOffer;
@@ -58,21 +60,29 @@ type Job = {
   settlement?: Settlement;
 };
 type Profile = Pick<SolverLease, "name" | "capability" | "validUntil">;
+type StoredJob = Omit<Job, "expiryTimer" | "auctionTimer" | "refundPromise" | "verification">;
+export type ExchangeSnapshot = {
+  jobs: StoredJob[];
+  nonce: bigint;
+  trackRecords: Map<Capability, Map<Address, TrackRecord>>;
+};
 
 const showBid = (bid: RankedOffer) => ({
   name: bid.name, fee: dollars(bid.fee), etaSeconds: bid.etaSeconds, solver: bid.solver,
   score: bid.score / 100, history: bid.history,
 });
 
-export function createExchange(chain: Chain, bidWindowMs: number) {
-  const jobs = new Map<Hex, Job>();
+export function createExchange(chain: Chain, bidWindowMs: number, restored?: ExchangeSnapshot) {
+  const jobs = new Map<Hex, Job>(restored?.jobs.map((job) => [job.id, job]));
   const registry = new Map<Address, Map<Capability, Profile>>();
   const funding = new Map<Address, Promise<void>>();
-  const trackRecords = new Map<Capability, Map<Address, TrackRecord>>(
+  const trackRecords = restored?.trackRecords ?? new Map<Capability, Map<Address, TrackRecord>>(
     capabilities.map((capability) => [capability, new Map()]),
   );
-  let nextNonce = 0n;
+  let nextNonce = restored?.nonce ?? 0n;
   let acceptanceQueue = Promise.resolve();
+  let stopping = false;
+  const background = new Set<Promise<void>>();
 
   function available(solver: Address, capability: Capability, now = seconds()) {
     const profile = registry.get(solver)?.get(capability);
@@ -277,8 +287,37 @@ export function createExchange(chain: Chain, bidWindowMs: number) {
     console.error("Demo job interrupted", job.id, error);
   }
 
+  function runInBackground(job: Job, operation: Promise<unknown>) {
+    const task = operation.then(() => {}, (error: unknown) => handleFailure(job, error))
+      .finally(() => { background.delete(task); });
+    background.add(task);
+  }
+
+  function scheduleExpiry(job: Job) {
+    if (stopping || job.settlement) return;
+    job.expiryTimer = setTimeout(() => runInBackground(job, refund(job.id)),
+      Math.max(0, job.deadline * 1000 - Date.now() + 1100)).unref();
+  }
+
+  function scheduleAward(job: Job) {
+    if (stopping) return;
+    const now = Date.now();
+    job.auctionClosesAt = Math.max(job.auctionClosesAt ?? now + bidWindowMs, now);
+    job.acceptingBids = true;
+    job.auctionTimer = setTimeout(() => runInBackground(job, award(job)), job.auctionClosesAt - now).unref();
+  }
+
+  async function prepareAuction(job: Job) {
+    const { work } = job;
+    if (work.capability === invoiceCapability && job.searchEnd === undefined) {
+      const actual = work.scenario === "matched" ? 125000000n : 117500000n;
+      const fixture = await chain.write(chain.payer, chain.token, chain.tokenAbi, "transfer", [work.recipient, actual]);
+      job.searchEnd = fixture.blockNumber;
+    }
+    scheduleAward(job);
+  }
+
   async function award(job: Job) {
-    await wait(bidWindowMs);
     job.acceptingBids = false;
     if (job.settlement || job.refundPromise) return;
     const now = seconds();
@@ -339,17 +378,8 @@ export function createExchange(chain: Chain, bidWindowMs: number) {
         activities: [{ kind: "matching", time: openedAt }], bids: new Map(),
       };
       jobs.set(id, job);
-      job.expiryTimer = setTimeout(() => { void refund(id).catch((error: unknown) => handleFailure(job, error)); },
-        Math.max(0, deadline * 1000 - Date.now() + 1100)).unref();
-      void (async () => {
-        if (work.capability === invoiceCapability) {
-          const actual = work.scenario === "matched" ? 125000000n : 117500000n;
-          const fixture = await chain.write(chain.payer, chain.token, chain.tokenAbi, "transfer", [work.recipient, actual]);
-          job.searchEnd = fixture.blockNumber;
-        }
-        job.acceptingBids = true;
-        await award(job);
-      })().catch((error: unknown) => handleFailure(job, error));
+      scheduleExpiry(job);
+      runInBackground(job, prepareAuction(job));
       return { id, reviewKey: job.reviewKey?.toString("hex") };
     });
     acceptanceQueue = accepted.then(() => {}, () => {});
@@ -397,6 +427,28 @@ export function createExchange(chain: Chain, bidWindowMs: number) {
         capability, Array.from(registry.keys()).filter((solver) => available(solver, capability)).length,
       ]));
     },
-    stop() { for (const job of jobs.values()) clearTimeout(job.expiryTimer); },
+    resume() {
+      for (const job of restored?.jobs ?? []) {
+        if (job.settlement) continue;
+        scheduleExpiry(job);
+        if (job.status === "matching" && job.deadline > seconds()) {
+          job.auctionClosesAt = Math.max(job.auctionClosesAt ?? 0, Date.now() + bidWindowMs);
+          runInBackground(job, prepareAuction(job));
+        }
+      }
+    },
+    async stop() {
+      stopping = true;
+      for (const job of jobs.values()) {
+        clearTimeout(job.expiryTimer);
+        clearTimeout(job.auctionTimer);
+      }
+      await acceptanceQueue;
+      await Promise.all(background);
+    },
+    snapshot(): ExchangeSnapshot {
+      const stored = Array.from(jobs.values(), ({ expiryTimer, auctionTimer, refundPromise, verification, ...job }) => job);
+      return { jobs: stored, nonce: nextNonce, trackRecords };
+    },
   };
 }

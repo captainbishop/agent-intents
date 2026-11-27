@@ -15,6 +15,7 @@ import { feedProofSchema, leaseSchema, offerSchema, resultSchema } from "./solve
 import { selectionModes } from "./selection.ts";
 import { extractCapability, expressionCapability, invoice, invoiceCapability, sampleWork, scenarioSchema, validWork, workRequestSchema } from "./work.ts";
 import { catalog, categoryList, defaultChecklist, demoCapabilities } from "./catalog.ts";
+import { openSession } from "./session.ts";
 
 const requestSchema = z.object({
   scenario: scenarioSchema.optional(),
@@ -50,13 +51,36 @@ async function readJson(request: IncomingMessage): Promise<unknown> {
   return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
 }
 
-export async function startApplication({ port = 4176, bidWindowMs = 3000, xlayerFork = false, autoSolvers = true } = {}) {
+function stopWorker(child: ChildProcess) {
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const force = setTimeout(() => child.kill("SIGKILL"), 2500).unref();
+    child.once("exit", () => { clearTimeout(force); resolve(); });
+    child.kill();
+  });
+}
+
+export async function startApplication({ port = 4176, bidWindowMs = 3000, xlayerFork = false, autoSolvers = true, sessionDir }: {
+  port?: number; bidWindowMs?: number; xlayerFork?: boolean; autoSolvers?: boolean; sessionDir?: string;
+} = {}) {
+  if (xlayerFork && sessionDir) throw new Error("An offline session cannot be combined with the X Layer fork demo.");
   const html = await readFile(join(projectRoot, "web", "index.html"));
   const css = await readFile(join(projectRoot, "web", "styles.css"));
   const js = await readFile(join(projectRoot, "web", "app.js"));
   const assetBody = { "index.html": html, "styles.css": css, "app.js": js };
-  const chain = await startChain({ xlayerFork });
-  const exchange = createExchange(chain, bidWindowMs);
+  const session = sessionDir ? openSession(sessionDir) : undefined;
+  const chain = await startChain({ xlayerFork, snapshot: session?.checkpoint?.chain }).catch((error: unknown) => {
+    session?.close();
+    throw error;
+  });
+  let exchange: ReturnType<typeof createExchange>;
+  try {
+    exchange = createExchange(chain, bidWindowMs, session?.checkpoint?.exchange);
+  } catch (error) {
+    chain.stop();
+    session?.close();
+    throw error;
+  }
   const demoSolvers: ChildProcess[] = [];
 
   const server = createServer(async (request, response) => {
@@ -90,7 +114,7 @@ export async function startApplication({ port = 4176, bidWindowMs = 3000, xlayer
           processorSource: chain.processorSource, publication: chain.publication,
           capability: invoiceCapability, rpcUrl: chain.rpcUrl, token: chain.token, forkBlock: chain.forkBlock?.toString(),
           samples: sampleWork, availability: exchange.availability,
-          categories: categoryList, catalog, defaultChecklist,
+          categories: categoryList, catalog, defaultChecklist, savesOnShutdown: Boolean(session), sessionId: session?.id,
         });
       }
       if (method === "POST" && path === "/api/solvers") {
@@ -177,16 +201,27 @@ export async function startApplication({ port = 4176, bidWindowMs = 3000, xlayer
     });
   } catch (error) {
     chain.stop();
+    session?.close();
     throw error;
   }
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Invalid application address");
   const url = "http://127.0.0.1:" + address.port;
-  async function close() {
-    for (const child of demoSolvers) child.kill();
-    exchange.stop();
-    await new Promise<void>((accept, reject) => server.close((error) => error ? reject(error) : accept()));
-    chain.stop();
+  let closing: Promise<void> | undefined;
+  function close(save = true) {
+    closing ??= (async () => {
+      try {
+        const closed = new Promise<void>((accept, reject) => server.close((error) => error ? reject(error) : accept()));
+        await Promise.all(demoSolvers.map(stopWorker));
+        await closed;
+        await exchange.stop();
+        if (save && session) session.save(await chain.snapshot(), exchange.snapshot());
+      } finally {
+        chain.stop();
+        session?.close();
+      }
+    })();
+    return closing;
   }
   if (autoSolvers) {
     const profiles = [
@@ -199,9 +234,10 @@ export async function startApplication({ port = 4176, bidWindowMs = 3000, xlayer
       if (process.env[key] !== undefined) solverEnvironment[key] = process.env[key];
     }
     const failures: string[] = [];
-    for (const profile of profiles) {
+    for (const [index, profile] of profiles.entries()) {
       const child = spawn(process.execPath, [join(projectRoot, "scripts", "solver.ts"), url, ...profile], {
-        windowsHide: true, stdio: ["ignore", "ignore", "inherit"], env: solverEnvironment,
+        detached: true, windowsHide: true, stdio: ["ignore", "ignore", "inherit"],
+        env: { ...solverEnvironment, SOLVER_PRIVATE_KEY: session?.workerKey(index) },
       });
       child.on("error", (error) => { failures.push(error.message); });
       child.on("exit", (code) => { if (code !== 0) failures.push(profile[0] + " exited before startup"); });
@@ -215,21 +251,32 @@ export async function startApplication({ port = 4176, bidWindowMs = 3000, xlayer
     const readyBy = Date.now() + (xlayerFork ? 45000 : 12000);
     while (!ready() && !failures.length && Date.now() < readyBy) await wait(100);
     if (!ready()) {
-      await close();
+      await close(false);
       throw new Error("The sample solver processes did not join. " + failures.join(" "));
     }
   }
 
-  return { url, close };
+  exchange.resume();
+  return { url, close: () => close() };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const args = process.argv.slice(2);
+  const sessionFlag = args.indexOf("--session-dir");
+  const sessionDir = sessionFlag >= 0 ? args[sessionFlag + 1] : undefined;
+  if (sessionFlag >= 0 && (!sessionDir || sessionDir.startsWith("--"))) {
+    throw new Error("Pass a local folder after --session-dir.");
+  }
   const app = await startApplication({
     port: Number(process.env.PORT ?? "4176"), xlayerFork: process.argv.includes("--xlayer-fork"),
     autoSolvers: !process.argv.includes("--external-only"),
+    sessionDir: sessionDir && resolve(sessionDir),
   });
   console.log("Agent Intents is ready at " + app.url);
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
-    process.once(signal, () => void app.close());
+    process.once(signal, () => void app.close().catch((error: unknown) => {
+      console.error("Could not save and close Agent Intents", error);
+      process.exitCode = 1;
+    }));
   }
 }

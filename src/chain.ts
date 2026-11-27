@@ -104,7 +104,13 @@ function anvilBinary() {
 
 const mnemonic = "test test test test test test test test test test test junk";
 
-export async function startChain({ xlayerFork = false } = {}) {
+type Deployment = { processor: Address; circuitId: bigint; token: Address; escrow: Address };
+export type ChainSnapshot = Deployment & { state: Hex };
+
+export async function startChain({ xlayerFork = false, snapshot }: {
+  xlayerFork?: boolean; snapshot?: ChainSnapshot;
+} = {}) {
+  if (xlayerFork && snapshot) throw new Error("Saved sessions use the offline local chain.");
   const upstream = process.env.XLAYER_RPC_URL ?? "https://xlayer.drpc.org";
   const requestedBlock = process.env.XLAYER_FORK_BLOCK;
   if (xlayerFork) {
@@ -125,7 +131,7 @@ export async function startChain({ xlayerFork = false } = {}) {
     "--host", "127.0.0.1", "--port", String(port), "--hardfork", "cancun", "--chain-id", String(chain.id), "--silent",
     ...(xlayerFork ? ["--fork-url", upstream, ...(requestedBlock ? ["--fork-block-number", requestedBlock] : [])]
       : ["--mnemonic", mnemonic]),
-  ], { windowsHide: true, stdio: "ignore" });
+  ], { detached: true, windowsHide: true, stdio: "ignore" });
   let launchError: Error | undefined;
   child.on("error", (error) => { launchError = error; });
 
@@ -150,10 +156,8 @@ export async function startChain({ xlayerFork = false } = {}) {
     const solvers = [account(4), account(5)];
     const wallet = (signer: LocalAccount) => createWalletClient({ account: signer, chain, transport });
     const policy = buildAcceptancePolicy();
-    const contracts = artifacts();
-
     const deploy = async (name: string, args: readonly unknown[]) => {
-      const artifact = contracts[name + ".sol"][name];
+      const artifact = artifacts()[name + ".sol"][name];
       const hash = await wallet(buyer).deployContract({
         abi: artifact.abi, bytecode: ("0x" + artifact.evm.bytecode.object) as Hex, args,
       });
@@ -174,30 +178,40 @@ export async function startChain({ xlayerFork = false } = {}) {
       return next;
     }
 
+    const testClient = createTestClient({ chain, transport, mode: "anvil" });
     let fixture: { processor: Address; circuitId: bigint; publication?: Hex };
-    if (xlayerFork) {
-      const testClient = createTestClient({ chain, transport, mode: "anvil" });
-      for (const signer of [buyer, coordinator, verifier, payer, ...solvers]) {
-        await testClient.setBalance({ address: signer.address, value: 10n ** 19n });
-      }
-      fixture = await installForkPolicy(publicClient, testClient, buyer.address, policy,
-        (address, abi, name, args, value) => write(buyer, address, abi, name, args, value));
+    let token: Address;
+    let escrow: Address;
+    if (snapshot) {
+      await testClient.loadState({ state: snapshot.state });
+      fixture = { processor: snapshot.processor, circuitId: snapshot.circuitId };
+      ({ token, escrow } = snapshot);
     } else {
-      fixture = { processor: await deploy("LocalTapeOutProcessor", [policy.netlist]), circuitId: 1n };
+      if (xlayerFork) {
+        for (const signer of [buyer, coordinator, verifier, payer, ...solvers]) {
+          await testClient.setBalance({ address: signer.address, value: 10n ** 19n });
+        }
+        fixture = await installForkPolicy(publicClient, testClient, buyer.address, policy,
+          (address, abi, name, args, value) => write(buyer, address, abi, name, args, value));
+      } else {
+        fixture = { processor: await deploy("LocalTapeOutProcessor", [policy.netlist]), circuitId: 1n };
+      }
+      token = await deploy("DemoDollar", [buyer.address, payer.address]);
+      escrow = await deploy("IntentEscrow", [
+        token, coordinator.address, verifier.address, fixture.processor, fixture.circuitId, policy.hash,
+      ]);
     }
-
-    const token = await deploy("DemoDollar", [buyer.address, payer.address]);
-    const escrow = await deploy("IntentEscrow", [
-      token, coordinator.address, verifier.address, fixture.processor, fixture.circuitId, policy.hash,
-    ]);
     const domain = { name: "AgentIntents", version: "1", chainId: chain.id, verifyingContract: escrow };
     const policyHash = await publicClient.readContract({ abi: escrowAbi, address: escrow, functionName: "policyHash" });
-    const testClient = createTestClient({ chain, transport, mode: "anvil" });
 
     return {
       publicClient, buyer, coordinator, verifier, payer, solvers, domain, escrow, token, ...fixture, policy, policyHash,
       tokenAbi, write, stop: () => child.kill(), processorSource: xlayerFork ? "xlayer-fork" : "local",
       rpcUrl: chain.rpcUrls.default.http[0], forkBlock,
+      async snapshot(): Promise<ChainSnapshot> {
+        await transactionQueue;
+        return { escrow, token, processor: fixture.processor, circuitId: fixture.circuitId, state: await testClient.dumpState() };
+      },
       async fundSolver(address: Address) {
         if (await publicClient.getBalance({ address }) < 10n ** 17n) {
           await testClient.setBalance({ address, value: 10n ** 18n });

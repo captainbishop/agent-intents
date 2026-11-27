@@ -7,6 +7,9 @@ cache/
 artifacts/
 *.tsbuildinfo
 *.log
+session.bin
+session.lock
+session-*.tmp
 
 # Private configuration and key material
 .env
