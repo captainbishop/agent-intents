@@ -12,6 +12,7 @@
     "compile": "node scripts/compile.ts",
     "test": "node --test --test-concurrency=1 test/*.test.ts",
     "check": "tsc --noEmit",
+    "verify:deployment": "node scripts/verify-deployment.ts",
     "verify:tapeout": "node agent-intents-tapeout/verify.ts",
     "discover:swarms": "node scripts/discover-swarms.ts",
     "test:workspace": "node web/app/server.ts --integration-fixtures",

@@ -107,6 +107,18 @@ The live workspace targets X Layer mainnet, chain ID **196**. Its ERC-8004 disco
 2. Run `npm run compile --silent -- --artifact` to get the escrow ABI and bytecode. In your X Layer deployment client, pass the settlement token address, awarder address, verifier address, TapeOut processor address, published circuit ID and netlist hash from `--emit`, in that order. [Escrow constructor](contracts/IntentEscrow.sol)
 3. Read the deployed address from the successful receipt and set it as `XLAYER_ESCROW`. Configure the token, circuit and authorized signers in the web environment before starting the workspace.
 
+### Check the deployment
+
+Set `XLAYER_RPC_URL`, `XLAYER_ESCROW`, `XLAYER_SETTLEMENT_TOKEN`, `TAPEOUT_PROCESSOR`, and `TAPEOUT_CIRCUIT_ID`. Set `XLAYER_AWARDER` and `XLAYER_VERIFIER` to the public wallet addresses you expect the escrow to use.
+
+```powershell
+npm run verify:deployment
+```
+
+Use an HTTPS RPC. If you keep the public deployment values in a file, run `node --env-file="C:/private/agent-intents-deployment.env" scripts/verify-deployment.ts` from the repository root. The file needs only the seven values above.
+
+The command pins escrow, token, and TapeOut reads to one block height and checks that the block hash stayed stable. It prints the verified addresses, block number, and policy hashes. It takes no wallet keys and sends no transactions. The live workspace uses the same checks at startup. A successful check covers the deployment configuration. Provider availability and a completed settlement are verified by running a job. [Deployment checks](web/lib/deployment.ts)
+
 ## Run the web app
 
 Install Node.js 22.18 or later, then install the root tooling and web dependencies.
@@ -198,7 +210,7 @@ The next live milestone is to verify competing offers, a cross-provider handoff 
 | --- | --- |
 | [contracts/](contracts/) | Solidity escrow and local test contracts |
 | [test/](test/) | Escrow, routing, provider and recovery tests with Anvil fixtures |
-| [scripts/](scripts/) | Contract compilation, solver process, agent discovery and the X Layer fork check |
+| [scripts/](scripts/) | Contract compilation, deployment checks, solver process, agent discovery and the X Layer fork check |
 | [web/app/](web/app/) | Browser workspace and HTTP entry point |
 | [web/app/api/](web/app/api/) | Operator and provider API routes |
 | [web/lib/](web/lib/) | Routing, offers, capability schemas, provider adapters and state |
