@@ -21,7 +21,7 @@ const tokenAbi = parseAbi([
 ]);
 
 export const escrowAbi = parseAbi([
-  "struct Intent { address principal; address recipient; bytes32 invoiceId; uint32 expectedCents; uint256 maxFee; uint64 deadline; uint256 nonce; bytes32 policyHash; }",
+  "struct Intent { address principal; address recipient; bytes32 invoiceId; uint32 expectedCents; uint256 maxFee; uint64 deadline; uint8 selectionMode; uint256 nonce; bytes32 policyHash; }",
   "struct Bid { bytes32 intentId; address solver; uint256 fee; uint32 etaSeconds; uint64 validUntil; }",
   "function open(Intent intent, bytes signature) returns (bytes32)",
   "function award(Bid bid, bytes signature)",
@@ -39,7 +39,7 @@ export const intentTypes = {
     { name: "principal", type: "address" }, { name: "recipient", type: "address" },
     { name: "invoiceId", type: "bytes32" }, { name: "expectedCents", type: "uint32" },
     { name: "maxFee", type: "uint256" }, { name: "deadline", type: "uint64" },
-    { name: "nonce", type: "uint256" }, { name: "policyHash", type: "bytes32" },
+    { name: "selectionMode", type: "uint8" }, { name: "nonce", type: "uint256" }, { name: "policyHash", type: "bytes32" },
   ],
 } as const;
 export const evidenceTypes = {
@@ -48,6 +48,7 @@ export const evidenceTypes = {
     { name: "actualCents", type: "uint32" },
   ],
 } as const;
+export class RevertedTransaction extends Error {}
 
 type Artifact = { abi: Abi; evm: { bytecode: { object: string } } };
 let compilation: Record<string, Record<string, Artifact>> | undefined;
@@ -104,7 +105,9 @@ const mnemonic = "test test test test test test test test test test test junk";
 
 export async function startChain({ xlayerFork = false } = {}) {
   const upstream = process.env.XLAYER_RPC_URL ?? "https://xlayer.drpc.org";
+  const requestedBlock = process.env.XLAYER_FORK_BLOCK;
   if (xlayerFork) {
+    if (requestedBlock && !/^[1-9][0-9]*$/.test(requestedBlock)) throw new Error("XLAYER_FORK_BLOCK must be a block number.");
     const fetchChain = createPublicClient({ transport: http(upstream, { timeout: 10000 }) });
     if (await fetchChain.getChainId() !== 196) throw new Error("The fork source must be X Layer.");
   }
@@ -119,7 +122,8 @@ export async function startChain({ xlayerFork = false } = {}) {
   const publicClient = createPublicClient({ chain, transport, pollingInterval: 50 });
   const child = spawn(anvilBinary(), [
     "--host", "127.0.0.1", "--port", String(port), "--hardfork", "cancun", "--chain-id", String(chain.id), "--silent",
-    ...(xlayerFork ? ["--fork-url", upstream] : ["--mnemonic", mnemonic]),
+    ...(xlayerFork ? ["--fork-url", upstream, ...(requestedBlock ? ["--fork-block-number", requestedBlock] : [])]
+      : ["--mnemonic", mnemonic]),
   ], { windowsHide: true, stdio: "ignore" });
   let launchError: Error | undefined;
   child.on("error", (error) => { launchError = error; });
@@ -134,6 +138,7 @@ export async function startChain({ xlayerFork = false } = {}) {
       await wait(100);
     }
 
+    const forkBlock = xlayerFork ? await publicClient.getBlockNumber() : undefined;
     const account = (addressIndex: number) => xlayerFork
       ? privateKeyToAccount(generatePrivateKey())
       : mnemonicToAccount(mnemonic, { addressIndex });
@@ -161,7 +166,7 @@ export async function startChain({ xlayerFork = false } = {}) {
       const next = transactionQueue.then(async () => {
         const hash = await wallet(signer).writeContract({ address, abi, functionName, args, value });
         const receipt = await publicClient.waitForTransactionReceipt({ hash });
-        if (receipt.status !== "success") throw new Error("Transaction reverted: " + functionName);
+        if (receipt.status !== "success") throw new RevertedTransaction("Transaction reverted: " + functionName);
         return receipt;
       });
       transactionQueue = next.then(() => {}, () => {});
@@ -191,7 +196,7 @@ export async function startChain({ xlayerFork = false } = {}) {
     return {
       publicClient, buyer, coordinator, verifier, payer, solvers, domain, escrow, token, ...fixture, policy, policyHash,
       tokenAbi, write, stop: () => child.kill(), processorSource: xlayerFork ? "xlayer-fork" : "local",
-      rpcUrl: chain.rpcUrls.default.http[0],
+      rpcUrl: chain.rpcUrls.default.http[0], forkBlock,
       async fundSolver(address: Address) {
         if (await publicClient.getBalance({ address }) < 10n ** 17n) {
           await testClient.setBalance({ address, value: 10n ** 18n });

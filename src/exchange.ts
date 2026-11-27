@@ -1,10 +1,12 @@
 import { setTimeout as wait } from "node:timers/promises";
-import { getAddress, hashTypedData, isAddressEqual, keccak256, parseEventLogs, stringToHex, verifyTypedData } from "viem";
+import { BaseError, ContractFunctionRevertedError, getAddress, hashTypedData, isAddressEqual, keccak256, parseEventLogs, stringToHex, verifyTypedData } from "viem";
 import type { Address, Hex, LocalAccount } from "viem";
-import { escrowAbi, evidenceTypes, intentTypes } from "./chain.ts";
+import { RevertedTransaction, escrowAbi, evidenceTypes, intentTypes } from "./chain.ts";
 import type { startChain } from "./chain.ts";
 import { bidTypes, identifyPayment, invoiceCapability, leaseTypes, seconds, transferEvent } from "./solver-protocol.ts";
 import type { SolverLease, SolverOffer, SolverResult } from "./solver-protocol.ts";
+import { rankOffers, selectionModes, weights } from "./selection.ts";
+import type { Selection, TrackRecord } from "./selection.ts";
 
 export const invoice = { reference: "INV-2048", vendor: "Northstar Studio", expected: "125.00", expectedCents: 12500 };
 const baseUnitsPerCent = 10000n;
@@ -23,12 +25,14 @@ type Offer = {
   validUntil: bigint;
   signature: Hex;
 };
-type Settlement = { paid: string; refunded: string; transaction: Hex };
+type RankedOffer = Offer & { score: number; history: TrackRecord };
+type Settlement = { paid: string; refunded: string; transaction: Hex; gasUsed: string };
 type Job = {
   id: Hex;
   recipient: Address;
   status: JobStatus;
   scenario: Scenario;
+  selection: Selection;
   openedAt: number;
   deadline: number;
   startBlock: bigint;
@@ -41,7 +45,8 @@ type Job = {
   refundPromise?: Promise<boolean>;
   expiryTimer?: NodeJS.Timeout;
   verification?: Promise<boolean>;
-  winner?: Offer;
+  ranking?: RankedOffer[];
+  winner?: RankedOffer;
   award?: Hex;
   evidence?: SolverResult & { actual: string };
   policyEvaluated?: boolean;
@@ -49,14 +54,16 @@ type Job = {
 };
 type Profile = Pick<SolverLease, "name" | "capability" | "validUntil">;
 
-const showBid = (bid: Offer) => ({
+const showBid = (bid: RankedOffer) => ({
   name: bid.name, fee: dollars(bid.fee), etaSeconds: bid.etaSeconds, solver: bid.solver,
+  score: bid.score / 100, history: bid.history,
 });
 
 export function createExchange(chain: Chain, bidWindowMs: number) {
   const jobs = new Map<Hex, Job>();
   const registry = new Map<Address, Profile>();
   const funding = new Map<Address, Promise<void>>();
+  const trackRecords = new Map<Address, TrackRecord>();
   let nextNonce = 0n;
   let acceptanceQueue = Promise.resolve();
 
@@ -132,10 +139,16 @@ export function createExchange(chain: Chain, bidWindowMs: number) {
     if (!closed) throw new Error("Missing escrow closure event");
     clearTimeout(job.expiryTimer);
     job.settlement = {
-      paid: dollars(closed.args.paid), refunded: dollars(closed.args.refunded), transaction: receipt.transactionHash,
+      paid: dollars(closed.args.paid), refunded: dollars(closed.args.refunded),
+      transaction: receipt.transactionHash, gasUsed: receipt.gasUsed.toString(),
     };
     const evaluation = parseEventLogs({ abi: escrowAbi, eventName: "PolicyEvaluated", logs })[0];
     if (evaluation) job.policyEvaluated = evaluation.args.accepted;
+    if (job.winner) {
+      const solver = job.winner.solver;
+      const record = trackRecords.get(solver) ?? { verified: 0, resolved: 0 };
+      trackRecords.set(solver, { verified: record.verified + (evaluation ? 1 : 0), resolved: record.resolved + 1 });
+    }
     return closed.args.paid > 0n;
   }
 
@@ -199,24 +212,35 @@ export function createExchange(chain: Chain, bidWindowMs: number) {
     job.acceptingBids = false;
     if (job.settlement || job.refundPromise) return;
     const now = seconds();
-    const candidates = Array.from(job.bids.values()).filter(
-      (offer) => available(offer.solver, now) && offer.validUntil > now && now + offer.etaSeconds < job.deadline,
-    );
-    const winner = candidates.sort((a, b) => (
-      a.fee === b.fee ? a.etaSeconds - b.etaSeconds : a.fee < b.fee ? -1 : 1
-    ))[0];
-    if (!winner) {
+    const eligible = (offer: Offer, at: number) =>
+      available(offer.solver, at) && offer.validUntil > at && at + offer.etaSeconds < job.deadline;
+    const candidates = Array.from(job.bids.values()).filter((offer) => eligible(offer, now));
+    job.ranking = rankOffers(candidates, job.selection, job.budget, job.deadline - now, trackRecords);
+    while (job.ranking.length && !job.refundPromise) {
+      const winner = job.ranking[0];
+      if (eligible(winner, seconds())) {
+        try {
+          const receipt = await chain.write(chain.coordinator, chain.escrow, escrowAbi, "award", [winner, winner.signature]);
+          job.winner = winner;
+          job.award = receipt.transactionHash;
+          update(job, "awarded");
+          return;
+        } catch (error) {
+          const rejected = error instanceof RevertedTransaction ||
+            (error instanceof BaseError && error.walk((cause) => cause instanceof ContractFunctionRevertedError)
+              instanceof ContractFunctionRevertedError);
+          if (!rejected || eligible(winner, seconds())) throw error;
+        }
+      }
+      job.ranking.shift();
+    }
+    if (!job.refundPromise) {
       await closeJob(job, "refund", chain.buyer, [job.id]);
       update(job, "no_match");
-      return;
     }
-    const receipt = await chain.write(chain.coordinator, chain.escrow, escrowAbi, "award", [winner, winner.signature]);
-    job.winner = winner;
-    job.award = receipt.transactionHash;
-    update(job, "awarded");
   }
 
-  async function create(scenario: Scenario, maxFee: string, minutes: number) {
+  async function create(scenario: Scenario, maxFee: string, minutes: number, selection: Selection) {
     const accepted = acceptanceQueue.then(async () => {
       if (jobs.size >= 100) throw new Error("Demo session is full. Restart it to run more requests.");
       const nonce = ++nextNonce;
@@ -225,7 +249,8 @@ export function createExchange(chain: Chain, bidWindowMs: number) {
       const budget = BigInt(maxFee.replace(".", "")) * baseUnitsPerCent;
       const intent = {
         principal: chain.buyer.address, recipient, invoiceId: keccak256(stringToHex(invoice.reference + ":" + nonce)),
-        expectedCents: invoice.expectedCents, maxFee: budget, deadline: BigInt(deadline), nonce, policyHash: chain.policyHash,
+        expectedCents: invoice.expectedCents, maxFee: budget, deadline: BigInt(deadline),
+        selectionMode: selectionModes.indexOf(selection), nonce, policyHash: chain.policyHash,
       };
       const typed = { domain: chain.domain, types: intentTypes, primaryType: "Intent", message: intent } as const;
       const id = hashTypedData(typed);
@@ -234,7 +259,7 @@ export function createExchange(chain: Chain, bidWindowMs: number) {
       const fundingReceipt = await chain.write(chain.coordinator, chain.escrow, escrowAbi, "open", [intent, signature]);
       const openedAt = Date.now();
       const job: Job = {
-        id, recipient, status: "matching", scenario, openedAt, deadline, startBlock: fundingReceipt.blockNumber,
+        id, recipient, status: "matching", scenario, selection, openedAt, deadline, startBlock: fundingReceipt.blockNumber,
         budget, funding: fundingReceipt.transactionHash, acceptingBids: false,
         activities: [{ kind: "matching", time: openedAt }], bids: new Map(),
       };
@@ -258,9 +283,10 @@ export function createExchange(chain: Chain, bidWindowMs: number) {
     const job = jobs.get(id);
     if (!job) return;
     return {
-      id, status: job.status, scenario: job.scenario, invoice, maxFee: dollars(job.budget), deadline: job.deadline,
+      id, status: job.status, scenario: job.scenario, selection: job.selection, weights: weights[job.selection],
+      invoice, maxFee: dollars(job.budget), deadline: job.deadline,
       activities: job.activities, openedAt: job.openedAt, responses: job.bids.size,
-      bids: job.status === "matching" ? [] : Array.from(job.bids.values()).map(showBid),
+      bids: job.status === "matching" ? [] : (job.ranking ?? []).map(showBid),
       winner: job.winner && showBid(job.winner), award: job.award, funding: job.funding, recipient: job.recipient,
       policyEvaluated: job.policyEvaluated, evidence: job.evidence, settlement: job.settlement,
     };

@@ -19,6 +19,7 @@ const phases = {
   no_match: ["No match", "warning", 0],
   interrupted: ["Interrupted", "warning", -1],
 };
+const priorities = { balanced: "Balanced", lowest_fee: "Favor lower fees", fastest: "Favor faster delivery" };
 
 const escape = (input) => String(input ?? "").replace(/[&<>"']/g, (key) => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
@@ -49,6 +50,14 @@ function step(number, title, text, status, extra = "") {
     '</span><div><strong>' + title + '</strong><p>' + text + '</p>' + extra + '</div></li>';
 }
 
+function showAvailability(count) {
+  const label = $("availability");
+  label.parentElement.classList.toggle("empty", !count);
+  const text = count === undefined ? "Availability unavailable" :
+    count === 0 ? "No solvers available" : count + (count === 1 ? " solver available" : " solvers available");
+  if (label.textContent !== text) label.textContent = text;
+}
+
 function render(job) {
   const [label, tone, stage] = phases[job.status];
   const state = $("job-state");
@@ -64,13 +73,22 @@ function render(job) {
   const replies = job.responses === 1 ? "1 bid received" : job.responses + " bids received";
   const bids = job.bids.length ? '<div class="bid-list">' + job.bids.map((bid) => {
     const won = job.winner?.solver === bid.solver;
+    const history = bid.history.resolved === 0 ? "New solver" : bid.history.verified + " of " + bid.history.resolved + " verified deliveries";
     return '<div class="bid ' + (won ? "winner" : "") + '"><span>' + escape(bid.name) +
-      (won ? " · selected" : "") + '</span><span class="price">' + amount(bid.fee) + '</span><span class="eta">· ' + bid.etaSeconds + ' s</span></div>';
+      (won ? " · selected" : "") + '</span><span class="price">' + amount(bid.fee) + '</span><span class="eta">· ' + bid.etaSeconds +
+      ' s</span><span class="score" aria-label="Score out of 100">' + bid.score.toFixed(2) + '</span><span class="history">' + history + '</span></div>';
   }).join("") + '</div>' : "";
 
-  const matchText = job.status === "no_match" ? "No solver bid within the budget and deadline." :
+  const matchText = job.status === "no_match" ? "No eligible bids remained when matching closed." :
     job.status === "matching" ? "Collecting live bids · " + replies : replies + " from available solvers.";
-  const awardText = job.winner ? escape(job.winner.name) + " was chosen automatically at " + amount(job.winner.fee) + "." : "The lowest eligible bid wins automatically.";
+  const nextBid = job.bids[1];
+  const tieBreak = job.winner && nextBid?.score === job.winner.score ?
+    (nextBid.fee !== job.winner.fee ? "lower fee" :
+      nextBid.etaSeconds !== job.winner.etaSeconds ? "shorter quoted delivery" : "solver address order") : null;
+  const awardText = tieBreak ? escape(job.winner.name) + " won the score tie on " + tieBreak + "." :
+    job.winner ? escape(job.winner.name) + " scored highest for “" + escape(priorities[job.selection]) + "”." :
+    "Matching ranks eligible bids by “" + escape(priorities[job.selection]) + "”.";
+  const weights = '<p class="ranking-note">Fee ' + job.weights.fee + '% · Speed ' + job.weights.speed + '% · Track record ' + job.weights.reliability + '%</p>';
   const verifyText = job.evidence ? amount(job.evidence.actual) + " observed · " + amount(job.invoice.expected) + " expected." :
     "The verifier checks the receipt against the invoice.";
   const settlementText = job.settlement ? (job.policyEvaluated === true ? "Circuit accepted the payment amount." :
@@ -84,7 +102,7 @@ function render(job) {
     stopped && index === failureStep ? "stopped" : stage === index ? "active" : "";
   $("timeline").innerHTML =
     step(1, "Find available solvers", matchText, stepStatus(0), bids) +
-    step(2, "Award the job", awardText, stepStatus(1)) +
+    step(2, "Award the job", awardText, stepStatus(1), job.winner ? weights : "") +
     step(3, "Verify the transfer", verifyText, stepStatus(2)) +
     step(4, "Settle escrow", settlementText, stepStatus(3));
 
@@ -184,7 +202,9 @@ form.addEventListener("submit", async (event) => {
     const { id } = await api("/api/intents", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ scenario: terms.get("scenario"), maxFee, minutes: Number(terms.get("minutes")) }),
+      body: JSON.stringify({
+        scenario: terms.get("scenario"), maxFee, minutes: Number(terms.get("minutes")), selection: terms.get("selection"),
+      }),
     });
     currentJob = id;
     sessionStorage.setItem("agent-intents.active-job", id);
@@ -229,7 +249,10 @@ document.addEventListener("click", async (event) => {
 
 try {
   const config = await api("/api/catalog");
-  $("availability").textContent = config.eligible + " solvers available";
+  showAvailability(config.eligible);
+  setInterval(() => {
+    if (!document.hidden) void api("/api/catalog").then((latest) => showAvailability(latest.eligible), () => showAvailability());
+  }, 2500);
   $("invoice-ref").textContent = config.invoice.reference;
   $("invoice-vendor").textContent = config.invoice.vendor;
   $("invoice-value").textContent = "$" + config.invoice.expected;
@@ -238,6 +261,7 @@ try {
   $("network-chain").textContent = onFork ? "X Layer fork · TapeOut" : "Chain " + config.chainId + " · TAP-02";
   $("network-data").innerHTML = address("Escrow address", config.escrow) +
     address(onFork ? "TapeOut processor" : "Local processor address", config.processor) +
+    (config.forkBlock ? value("X Layer source block", config.forkBlock) : "") +
     (config.publication ? address("Fork circuit publication", config.publication) : "") +
     value("Circuit", "#" + config.circuitId + " · " + config.gates + " NAND gates") +
     address("Netlist hash", config.netlistHash);
@@ -251,5 +275,5 @@ try {
   }
 } catch (error) {
   setError(error.message);
-  $("availability").textContent = "Solver service unavailable";
+  showAvailability();
 }

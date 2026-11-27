@@ -12,11 +12,13 @@ import { getAddress } from "viem";
 import { projectRoot, startChain } from "./chain.ts";
 import { createExchange, invoice } from "./exchange.ts";
 import { invoiceCapability, leaseSchema, offerSchema, resultSchema } from "./solver-protocol.ts";
+import { selectionModes } from "./selection.ts";
 
 const requestSchema = z.object({
   scenario: z.enum(["matched", "short"]),
   maxFee: z.string().regex(/^(?:0|[1-9][0-9]?)\.[0-9]{2}$/).refine((value) => value !== "0.00"),
   minutes: z.number().int().min(1).max(120),
+  selection: z.enum(selectionModes).default("balanced"),
 }).strict();
 
 const assets = {
@@ -83,7 +85,7 @@ export async function startApplication({ port = 4176, bidWindowMs = 3000, xlayer
           invoice, eligible: exchange.eligible, chainId: chain.domain.chainId, escrow: chain.escrow,
           processor: chain.processor, circuitId: chain.circuitId.toString(), gates: chain.policy.gates, netlistHash: chain.policy.hash,
           processorSource: chain.processorSource, publication: chain.publication,
-          capability: invoiceCapability, rpcUrl: chain.rpcUrl, token: chain.token,
+          capability: invoiceCapability, rpcUrl: chain.rpcUrl, token: chain.token, forkBlock: chain.forkBlock?.toString(),
         });
       }
       if (method === "POST" && path === "/api/solvers") {
@@ -103,7 +105,7 @@ export async function startApplication({ port = 4176, bidWindowMs = 3000, xlayer
         if (!input.success) {
           return json(response, 400, { error: "Choose a payment example, enter a budget from $0.01 to $99.99, and allow 1–120 minutes." });
         }
-        const id = await exchange.create(input.data.scenario, input.data.maxFee, input.data.minutes);
+        const id = await exchange.create(input.data.scenario, input.data.maxFee, input.data.minutes, input.data.selection);
         return json(response, 202, { id });
       }
       const match = /^\/api\/intents\/(0x[\da-f]{64})(?:\/(refund|bids|results))?$/.exec(path);

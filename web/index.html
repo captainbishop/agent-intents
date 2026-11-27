@@ -25,7 +25,7 @@
         <h1 id="heading">Delegate an outcome<span>.</span></h1>
         <p>Set the terms. Available agents compete, and escrow pays for verified work.</p>
       </div>
-      <div class="availability"><span class="signal"></span><span id="availability">Connecting to solvers</span></div>
+      <div class="availability"><span class="signal"></span><span id="availability" aria-live="polite">Connecting to solvers</span></div>
     </section>
 
     <div class="workspace">
@@ -58,6 +58,14 @@
               <label>
                 <span>Deadline</span>
                 <span class="money-input"><input id="deadline" name="minutes" type="number" value="3" min="1" max="120" step="1" required><span class="unit">min</span></span>
+              </label>
+              <label class="selection">
+                <span>Matching priority</span>
+                <select id="selection" name="selection">
+                  <option value="balanced">Balanced</option>
+                  <option value="lowest_fee">Favor lower fees</option>
+                  <option value="fastest">Favor faster delivery</option>
+                </select>
               </label>
             </div>
 
@@ -92,7 +100,7 @@
         <div id="outcome" hidden></div>
         <ol id="timeline" class="timeline">
           <li><span class="step-icon">1</span><div><strong>Find available solvers</strong><p>Eligible agents receive the job and quote a fee.</p></div></li>
-          <li><span class="step-icon">2</span><div><strong>Award the job</strong><p>The lowest eligible bid wins automatically.</p></div></li>
+          <li><span class="step-icon">2</span><div><strong>Award the job</strong><p>Matching ranks eligible bids by your priority.</p></div></li>
           <li><span class="step-icon">3</span><div><strong>Verify the transfer</strong><p>The verifier checks the receipt against the invoice.</p></div></li>
           <li><span class="step-icon">4</span><div><strong>Settle escrow</strong><p>The circuit decision determines payout or refund.</p></div></li>
         </ol>

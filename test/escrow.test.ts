@@ -13,7 +13,7 @@ test("signed authority, one-time funding, and permissionless recovery from a sub
     const deadline = now + 120n;
     const message = {
       principal: buyer.address, recipient: payer.address, invoiceId: keccak256(stringToHex("timeout-fixture")),
-      expectedCents: 12500, maxFee: budget, deadline, nonce: 1n, policyHash: chain.policyHash,
+      expectedCents: 12500, maxFee: budget, deadline, selectionMode: 0, nonce: 1n, policyHash: chain.policyHash,
     };
     const signedIntent = { domain, types: intentTypes, primaryType: "Intent", message } as const;
     const id = hashTypedData(signedIntent);
@@ -23,6 +23,7 @@ test("signed authority, one-time funding, and permissionless recovery from a sub
     });
     const originalBalance = await balance(buyer.address);
     await chain.write(buyer, token, tokenAbi, "approve", [escrow, budget * 2n]);
+    await assert.rejects(chain.write(coordinator, escrow, escrowAbi, "open", [{ ...message, selectionMode: 2 }, signature]));
     await chain.write(coordinator, escrow, escrowAbi, "open", [message, signature]);
     await assert.rejects(chain.write(coordinator, escrow, escrowAbi, "open", [message, signature]));
     assert.equal(await balance(escrow), budget);
