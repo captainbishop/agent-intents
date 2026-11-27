@@ -1,0 +1,37 @@
+{
+  "name": "agent-intents",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "dev": "node src/server.ts",
+    "test": "node --test --test-concurrency=1 test/*.test.ts",
+    "check": "tsc --noEmit",
+    "verify:tapeout": "node scripts/verify-tapeout.ts",
+    "dev:xlayer": "node src/server.ts --xlayer-fork",
+    "test:xlayer": "node scripts/verify-xlayer-fork.ts"
+  },
+  "dependencies": {
+    "@openzeppelin/contracts": "5.6.1",
+    "solc": "0.8.39",
+    "viem": "2.58.7",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.3"
+  },
+  "optionalDependencies": {
+    "@foundry-rs/anvil-darwin-amd64": "1.7.1",
+    "@foundry-rs/anvil-darwin-arm64": "1.7.1",
+    "@foundry-rs/anvil-linux-amd64": "1.7.1",
+    "@foundry-rs/anvil-linux-arm64": "1.7.1",
+    "@foundry-rs/anvil-win32-amd64": "1.7.1"
+  },
+  "overrides": {
+    "tmp": "0.2.7"
+  }
+}

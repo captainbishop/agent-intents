@@ -1,0 +1,203 @@
+import { spawn } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { setTimeout as wait } from "node:timers/promises";
+import { createPublicClient, createTestClient, createWalletClient, defineChain, http, parseAbi } from "viem";
+import type { Abi, Address, Hex, LocalAccount } from "viem";
+import { generatePrivateKey, mnemonicToAccount, privateKeyToAccount } from "viem/accounts";
+import solc from "solc";
+import { buildInvoicePolicy } from "./policy.ts";
+import { installForkPolicy } from "./tapeout-fork.ts";
+
+export const projectRoot = dirname(dirname(fileURLToPath(import.meta.url)));
+const tokenAbi = parseAbi([
+  "function approve(address spender, uint256 amount) returns (bool)",
+  "function transfer(address to, uint256 amount) returns (bool)",
+  "function balanceOf(address owner) view returns (uint256)",
+  "event Transfer(address indexed from, address indexed to, uint256 value)",
+]);
+
+export const escrowAbi = parseAbi([
+  "struct Intent { address principal; address recipient; bytes32 invoiceId; uint32 expectedCents; uint256 maxFee; uint64 deadline; uint256 nonce; bytes32 policyHash; }",
+  "struct Bid { bytes32 intentId; address solver; uint256 fee; uint32 etaSeconds; uint64 validUntil; }",
+  "function open(Intent intent, bytes signature) returns (bytes32)",
+  "function award(Bid bid, bytes signature)",
+  "function submit(bytes32 id, bytes32 paymentId)",
+  "function settle(bytes32 id, uint32 actualCents, bytes signature)",
+  "function refund(bytes32 id)",
+  "function policyHash() view returns (bytes32)",
+  "event JobClosed(bytes32 indexed id, uint256 paid, uint256 refunded)",
+  "event PolicyEvaluated(bytes32 indexed id, uint256 indexed circuitId, uint32 actualCents, bool accepted)",
+]);
+
+export const intentTypes = {
+  Intent: [
+    { name: "principal", type: "address" }, { name: "recipient", type: "address" },
+    { name: "invoiceId", type: "bytes32" }, { name: "expectedCents", type: "uint32" },
+    { name: "maxFee", type: "uint256" }, { name: "deadline", type: "uint64" },
+    { name: "nonce", type: "uint256" }, { name: "policyHash", type: "bytes32" },
+  ],
+} as const;
+export const bidTypes = {
+  Bid: [
+    { name: "intentId", type: "bytes32" }, { name: "solver", type: "address" },
+    { name: "fee", type: "uint256" }, { name: "etaSeconds", type: "uint32" },
+    { name: "validUntil", type: "uint64" },
+  ],
+} as const;
+export const evidenceTypes = {
+  Evidence: [
+    { name: "intentId", type: "bytes32" }, { name: "paymentId", type: "bytes32" },
+    { name: "actualCents", type: "uint32" },
+  ],
+} as const;
+
+type Artifact = { abi: Abi; evm: { bytecode: { object: string } } };
+let compilation: Record<string, Record<string, Artifact>> | undefined;
+
+function artifacts() {
+  if (compilation) return compilation;
+  const files = ["DemoDollar", "LocalTapeOutProcessor", "IntentEscrow"];
+  const sources = Object.fromEntries(files.map((file) => [
+    file + ".sol", { content: readFileSync(join(projectRoot, "contracts", file + ".sol"), "utf8") },
+  ]));
+  const result = JSON.parse(solc.compile(JSON.stringify({
+    language: "Solidity",
+    sources,
+    settings: {
+      evmVersion: "cancun",
+      optimizer: { enabled: true, runs: 200 },
+      outputSelection: { "*": { "*": ["abi", "evm.bytecode.object"] } },
+    },
+  }), {
+    import: (path: string) => {
+      if (!path.startsWith("@openzeppelin/contracts/") || path.includes("..")) return { error: "Unknown Solidity import" };
+      return { contents: readFileSync(join(projectRoot, "node_modules", path), "utf8") };
+    },
+  })) as { contracts: typeof compilation; errors?: { severity: string; formattedMessage: string }[] };
+  const errors = result.errors?.filter((entry) => entry.severity === "error") ?? [];
+  if (errors.length || !result.contracts) throw new Error(errors.map((entry) => entry.formattedMessage).join("\n"));
+  compilation = result.contracts;
+  return compilation;
+}
+
+function openPort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const socket = createServer();
+    socket.once("error", reject);
+    socket.listen(0, "127.0.0.1", () => {
+      const address = socket.address();
+      socket.close(() => {
+        if (address && typeof address !== "string") resolve(address.port);
+        else reject(new Error("Could not allocate a local chain port"));
+      });
+    });
+  });
+}
+
+function anvilBinary() {
+  if (process.env.ANVIL_PATH) return process.env.ANVIL_PATH;
+  const arch = process.arch === "x64" ? "amd64" : process.arch;
+  const name = process.platform === "win32" ? "anvil.exe" : "anvil";
+  const bundled = join(projectRoot, "node_modules", "@foundry-rs", "anvil-" + process.platform + "-" + arch, "bin", name);
+  return existsSync(bundled) ? bundled : name;
+}
+
+const mnemonic = "test test test test test test test test test test test junk";
+
+export async function startChain({ xlayerFork = false } = {}) {
+  const upstream = process.env.XLAYER_RPC_URL ?? "https://xlayer.drpc.org";
+  if (xlayerFork) {
+    const fetchChain = createPublicClient({ transport: http(upstream, { timeout: 10000 }) });
+    if (await fetchChain.getChainId() !== 196) throw new Error("The fork source must be X Layer.");
+  }
+  const port = await openPort();
+  const chain = defineChain({
+    id: 31337,
+    name: xlayerFork ? "X Layer local fork" : "Local demo chain",
+    nativeCurrency: { name: "Test Ether", symbol: "ETH", decimals: 18 },
+    rpcUrls: { default: { http: ["http://127.0.0.1:" + port] } },
+  });
+  const transport = http(undefined, { timeout: xlayerFork ? 25000 : 2000, retryCount: 0 });
+  const publicClient = createPublicClient({ chain, transport, pollingInterval: 50 });
+  const child = spawn(anvilBinary(), [
+    "--host", "127.0.0.1", "--port", String(port), "--hardfork", "cancun", "--chain-id", String(chain.id), "--silent",
+    ...(xlayerFork ? ["--fork-url", upstream] : ["--mnemonic", mnemonic]),
+  ], { windowsHide: true, stdio: "ignore" });
+  let launchError: Error | undefined;
+  child.on("error", (error) => { launchError = error; });
+
+  try {
+    for (let tries = 0; ; tries++) {
+      if (launchError) throw new Error("Could not start Anvil. Install dependencies or set ANVIL_PATH.", { cause: launchError });
+      if (child.exitCode !== null) throw new Error("Anvil exited before the demo started");
+      const id = await publicClient.getChainId().catch(() => null);
+      if (id === chain.id) break;
+      if (tries === (xlayerFork ? 149 : 49)) throw new Error("Local chain did not become available");
+      await wait(100);
+    }
+
+    const account = (addressIndex: number) => xlayerFork
+      ? privateKeyToAccount(generatePrivateKey())
+      : mnemonicToAccount(mnemonic, { addressIndex });
+    const buyer = account(0);
+    const coordinator = account(1);
+    const verifier = account(2);
+    const payer = account(3);
+    const solvers = [account(4), account(5)];
+    const wallet = (signer: LocalAccount) => createWalletClient({ account: signer, chain, transport });
+    const policy = buildInvoicePolicy();
+    const contracts = artifacts();
+
+    const deploy = async (name: string, args: readonly unknown[]) => {
+      const artifact = contracts[name + ".sol"][name];
+      const hash = await wallet(buyer).deployContract({
+        abi: artifact.abi, bytecode: ("0x" + artifact.evm.bytecode.object) as Hex, args,
+      });
+      const receipt = await publicClient.waitForTransactionReceipt({ hash });
+      if (receipt.status !== "success" || !receipt.contractAddress) throw new Error("Deployment failed: " + name);
+      return receipt.contractAddress;
+    };
+    // Signer nonces are shared when multiple demo jobs run concurrently.
+    let transactionQueue = Promise.resolve();
+    function write(signer: LocalAccount, address: Address, abi: Abi, functionName: string, args: readonly unknown[], value?: bigint) {
+      const next = transactionQueue.then(async () => {
+        const hash = await wallet(signer).writeContract({ address, abi, functionName, args, value });
+        const receipt = await publicClient.waitForTransactionReceipt({ hash });
+        if (receipt.status !== "success") throw new Error("Transaction reverted: " + functionName);
+        return receipt;
+      });
+      transactionQueue = next.then(() => {}, () => {});
+      return next;
+    }
+
+    let fixture: { processor: Address; circuitId: bigint; publication?: Hex };
+    if (xlayerFork) {
+      const testClient = createTestClient({ chain, transport, mode: "anvil" });
+      for (const signer of [buyer, coordinator, verifier, payer, ...solvers]) {
+        await testClient.setBalance({ address: signer.address, value: 10n ** 19n });
+      }
+      fixture = await installForkPolicy(publicClient, testClient, buyer.address, policy,
+        (address, abi, name, args, value) => write(buyer, address, abi, name, args, value));
+    } else {
+      fixture = { processor: await deploy("LocalTapeOutProcessor", [policy.netlist]), circuitId: 1n };
+    }
+
+    const token = await deploy("DemoDollar", [buyer.address, payer.address]);
+    const escrow = await deploy("IntentEscrow", [
+      token, coordinator.address, verifier.address, fixture.processor, fixture.circuitId, policy.hash,
+    ]);
+    const domain = { name: "AgentIntents", version: "1", chainId: chain.id, verifyingContract: escrow };
+    const policyHash = await publicClient.readContract({ abi: escrowAbi, address: escrow, functionName: "policyHash" });
+
+    return {
+      publicClient, buyer, coordinator, verifier, payer, solvers, domain, escrow, token, ...fixture, policy, policyHash,
+      tokenAbi, write, stop: () => child.kill(), processorSource: xlayerFork ? "xlayer-fork" : "local",
+    };
+  } catch (error) {
+    child.kill();
+    throw error;
+  }
+}

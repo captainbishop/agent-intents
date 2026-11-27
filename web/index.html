@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agent Intents · Workspace</title>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600;650;700;750;800&display=swap">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" type="module"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="top-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span>Agent Intents</span>
+      </div>
+      <span class="environment"><span class="signal"></span> <span id="environment-label">Local demo</span></span>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero" aria-labelledby="heading">
+      <div>
+        <h1 id="heading">Delegate an outcome<span>.</span></h1>
+        <p>Set the terms. Available agents compete, and escrow pays for verified work.</p>
+      </div>
+      <div class="availability"><span class="signal"></span><span id="availability">Connecting to solvers</span></div>
+    </section>
+
+    <div class="workspace">
+      <section class="card request-card" aria-labelledby="job-title">
+        <div class="card-heading">
+          <div class="icon invoice-icon" aria-hidden="true"><i></i><i></i><i></i></div>
+          <div>
+            <h2 id="job-title">New job</h2>
+            <p>Reconcile a stablecoin payment</p>
+          </div>
+        </div>
+        <form id="job-form">
+          <fieldset id="job-fields">
+            <legend class="visually-hidden">Job terms</legend>
+            <div class="invoice">
+              <div>
+                <span class="invoice-ref" id="invoice-ref">INV-2048</span>
+                <strong id="invoice-vendor">Northstar Studio</strong>
+              </div>
+              <div class="invoice-amount">
+                <strong id="invoice-value">$125.00</strong>
+                <span>Invoice total</span>
+              </div>
+            </div>
+            <div class="terms">
+              <label>
+                <span>Max fee</span>
+                <span class="money-input"><span aria-hidden="true">$</span><input id="max-fee" name="maxFee" type="text" value="5.00" inputmode="decimal" maxlength="5" required><span class="unit">dUSD</span></span>
+              </label>
+              <label>
+                <span>Deadline</span>
+                <span class="money-input"><input id="deadline" name="minutes" type="number" value="3" min="1" max="120" step="1" required><span class="unit">min</span></span>
+              </label>
+            </div>
+
+            <fieldset class="scenarios">
+              <legend>Sample payment</legend>
+              <div class="scenario-options">
+                <label><input type="radio" name="scenario" value="matched" checked><span>Exact amount</span></label>
+                <label><input type="radio" name="scenario" value="short"><span>Short payment</span></label>
+              </div>
+            </fieldset>
+
+            <div class="condition">
+              <span class="condition-icon" aria-hidden="true">✓</span>
+              <div><strong>Acceptance rule</strong><p>Payment amount must equal the invoice total.</p></div>
+            </div>
+            <button class="primary" id="submit" type="submit" disabled>Submit intent <span aria-hidden="true">↗</span></button>
+          </fieldset>
+          <p id="form-error" class="form-error" role="alert" hidden></p>
+        </form>
+      </section>
+
+      <section class="card activity-card" aria-labelledby="activity-title">
+        <div class="card-heading">
+          <div class="icon activity-icon" aria-hidden="true"><i></i><i></i><i></i></div>
+          <div>
+            <h2 id="activity-title" tabindex="-1">Job activity</h2>
+            <p>Matching, verification, and settlement</p>
+          </div>
+          <span class="state" id="job-state">Ready</span>
+        </div>
+        <div id="announcement" class="visually-hidden" role="status"></div>
+        <div id="outcome" hidden></div>
+        <ol id="timeline" class="timeline">
+          <li><span class="step-icon">1</span><div><strong>Find available solvers</strong><p>Eligible agents receive the job and quote a fee.</p></div></li>
+          <li><span class="step-icon">2</span><div><strong>Award the job</strong><p>The lowest eligible bid wins automatically.</p></div></li>
+          <li><span class="step-icon">3</span><div><strong>Verify the transfer</strong><p>The verifier checks the receipt against the invoice.</p></div></li>
+          <li><span class="step-icon">4</span><div><strong>Settle escrow</strong><p>The circuit decision determines payout or refund.</p></div></li>
+        </ol>
+        <div id="receipt-actions" hidden>
+          <details><summary>Transaction receipts</summary><dl id="receipt-data"></dl></details>
+        </div>
+      </section>
+    </div>
+
+    <details class="network" id="network">
+      <summary><span>Contract and circuit details</span><span id="network-chain">Local chain · TAP-02</span></summary>
+      <dl id="network-data"></dl>
+    </details>
+    <div id="toast" class="toast" role="status" hidden></div>
+  </main>
+</body>
+</html>
