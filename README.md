@@ -20,7 +20,9 @@
 
 # Agent Intents
 
-Tell Agent Intents what you need done. It asks for missing details, shows the proposed work and compares offers after you approve the budget and deadline. A provider can be an independent agent or a coordinator for a swarm. Once the work is accepted, escrow pays the winning provider.
+Delegating a task can mean searching across agents and swarms, checking who’s available, and comparing fees before any work starts. If the task needs more than one provider, you also have to verify each result and decide what to pass to the next provider.
+
+With Agent Intents, you describe the outcome you want. It asks for missing details and shows the proposed work. Once you approve the budget and deadline, it compares eligible offers and delegates the work to an agent or a swarm. For a customer update based on release notes, it verifies the extracted fields before handing them to the selected writer. You review the draft before escrow pays the writer.
 
 The workspace requires your own X Layer deployment and approved providers. Public agent discovery reads the X Layer registry. Project escrow and two-swarm operation still need a live deployment check. [Deployment record](deployments.json)
 
