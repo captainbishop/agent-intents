@@ -83,6 +83,7 @@ export type ExchangeSnapshot = {
   jobs: StoredJob[];
   nonce: bigint;
   trackRecords: Map<Capability, Map<Address, TrackRecord>>;
+  providerApprovals?: Map<Address, Capability[]>;
 };
 
 const showBid = (bid: RankedOffer) => ({
@@ -117,6 +118,7 @@ export function createExchange(chain: Chain, bidWindowMs: number, restored?: Exc
     }
   }
   const registry = new Map<Address, Map<Capability, Profile>>();
+  const providerApprovals = new Map(restored?.providerApprovals);
   const funding = new Map<Address, Promise<void>>();
   const trackRecords = restored?.trackRecords ?? new Map<Capability, Map<Address, TrackRecord>>(
     capabilities.map((capability) => [capability, new Map()]),
@@ -130,11 +132,39 @@ export function createExchange(chain: Chain, bidWindowMs: number, restored?: Exc
 
   function snapshot(): ExchangeSnapshot {
     const stored = Array.from(jobs.values(), ({ expiryTimer, auctionTimer, handoffTimer, refundPromise, verification, ...job }) => job);
-    return { jobs: stored, nonce: nextNonce, trackRecords };
+    return { jobs: stored, nonce: nextNonce, trackRecords, ...(providerApprovals.size ? { providerApprovals } : {}) };
   }
 
   function checkpoint() {
     live?.save(snapshot());
+  }
+
+  function approval(solver: Address) {
+    return providerApprovals.get(solver) ?? live?.allowlist[solver];
+  }
+
+  function setApproval(solver: Address, granted: Capability[], expected: Capability[]) {
+    if (!live) return "unavailable";
+    const current = new Set(approval(solver));
+    const approved = [...new Set(granted)];
+    const matches = (items: Capability[]) => items.length === current.size && items.every((capability) => current.has(capability));
+    if (matches(approved)) return "saved";
+    if (!matches([...new Set(expected)])) return "conflict";
+    const previous = providerApprovals.get(solver);
+    providerApprovals.set(solver, approved);
+    try {
+      checkpoint();
+    } catch (error) {
+      if (previous) providerApprovals.set(solver, previous);
+      else providerApprovals.delete(solver);
+      throw error;
+    }
+    const profiles = registry.get(solver);
+    if (profiles) {
+      for (const capability of profiles.keys()) if (!approved.includes(capability)) profiles.delete(capability);
+      if (!profiles.size) registry.delete(solver);
+    }
+    return "saved";
   }
 
   function serializeOpen<T>(operation: () => Promise<T>) {
@@ -156,7 +186,7 @@ export function createExchange(chain: Chain, bidWindowMs: number, restored?: Exc
     const { solver, name, capability, validUntil, signature } = lease;
     const now = seconds();
     if (validUntil <= now || validUntil > now + 60) return false;
-    if (live && !live.allowlist[solver]?.includes(capability)) return false;
+    if (live && !approval(solver)?.includes(capability)) return false;
     const valid = await verifyTypedData({
       address: solver, domain: chain.domain, types: leaseTypes, primaryType: "SolverLease",
       message: { solver, name, capability, validUntil: BigInt(validUntil) }, signature,
@@ -174,7 +204,7 @@ export function createExchange(chain: Chain, bidWindowMs: number, restored?: Exc
     }
     const cutoff = leaseCutoffs.get(solver) ?? 0;
     const registeredAt = seconds();
-    if (validUntil <= registeredAt || validUntil <= cutoff) return false;
+    if (validUntil <= registeredAt || validUntil <= cutoff || (live && !approval(solver)?.includes(capability))) return false;
     if (cutoff <= registeredAt) leaseCutoffs.delete(solver);
     const profiles = registry.get(solver) ?? new Map<Capability, Profile>();
     if (validUntil > (profiles.get(capability)?.validUntil ?? 0)) profiles.set(capability, { name, capability, validUntil });
@@ -185,13 +215,13 @@ export function createExchange(chain: Chain, bidWindowMs: number, restored?: Exc
   async function feed(solver: Address, validUntil: number, signature: Hex) {
     const now = seconds();
     if (validUntil <= now || validUntil > now + 60) return;
-    const approved = live?.allowlist[solver];
-    if (live ? !approved?.length : !capabilities.some((capability) => available(solver, capability))) return;
+    if (live ? !approval(solver)?.length : !capabilities.some((capability) => available(solver, capability))) return;
     const valid = await verifyTypedData({
       address: solver, domain: chain.domain, types: feedTypes, primaryType: "SolverFeed",
       message: { solver, validUntil: BigInt(validUntil) }, signature,
     }).catch(() => false);
-    if (!valid) return;
+    const approved = approval(solver);
+    if (!valid || validUntil <= seconds() || (live && !approved?.length)) return;
     return Array.from(jobs.values()).flatMap((job) => {
       const isOpen = job.status === "matching" && job.acceptingBids && available(solver, job.work.capability);
       const isWinner = !job.paymentRequiredAt && job.winner?.solver === solver && (job.status === "awarded" || job.status === "interrupted") &&
@@ -209,9 +239,8 @@ export function createExchange(chain: Chain, bidWindowMs: number, restored?: Exc
 
   async function bid(id: Hex, offer: SolverOffer) {
     const job = jobs.get(id);
-    const profile = job && available(offer.solver, job.work.capability);
     const now = seconds();
-    if (!job?.acceptingBids || !profile || offer.fee > job.budget || offer.fee % baseUnitsPerCent !== 0n
+    if (!job?.acceptingBids || !available(offer.solver, job.work.capability) || offer.fee > job.budget || offer.fee % baseUnitsPerCent !== 0n
       || offer.validUntil <= now || offer.validUntil > job.deadline || now + offer.etaSeconds >= job.deadline) return false;
     const message = {
       intentId: id, solver: offer.solver, fee: offer.fee, etaSeconds: offer.etaSeconds, validUntil: BigInt(offer.validUntil),
@@ -219,7 +248,8 @@ export function createExchange(chain: Chain, bidWindowMs: number, restored?: Exc
     const valid = await verifyTypedData({
       address: offer.solver, domain: chain.domain, types: bidTypes, primaryType: "Bid", message, signature: offer.signature,
     }).catch(() => false);
-    if (!valid || !job.acceptingBids) return false;
+    const profile = available(offer.solver, job.work.capability);
+    if (!valid || !job.acceptingBids || !profile) return false;
     const previous = job.bids.get(offer.solver);
     if (previous) return previous.signature === offer.signature;
     job.bids.set(offer.solver, { name: profile.name, ...message, signature: offer.signature });
@@ -418,11 +448,11 @@ export function createExchange(chain: Chain, bidWindowMs: number, restored?: Exc
     const solver = job?.winner?.solver;
     const now = seconds();
     if (!job?.award || !solver || validUntil <= now || validUntil > now + 60 ||
-      (live && !live.allowlist[solver]?.includes(job.work.capability))) return false;
+      (live && !approval(solver)?.includes(job.work.capability))) return false;
     const signed = await verifyTypedData({ address: solver, domain: chain.domain, types: paymentRequiredTypes,
       primaryType: "PaymentRequired", message: { intentId: id, validUntil: BigInt(validUntil) }, signature,
     }).catch(() => false);
-    if (!signed || validUntil <= seconds()) return false;
+    if (!signed || validUntil <= seconds() || (live && !approval(solver)?.includes(job.work.capability))) return false;
     if (job.paymentRequiredAt) return true;
     if (job.settlement || job.verification || job.evidence || job.refundPromise || job.deadline <= seconds() ||
       (job.status !== "awarded" && job.status !== "interrupted")) return false;
@@ -745,7 +775,7 @@ export function createExchange(chain: Chain, bidWindowMs: number, restored?: Exc
   }
 
   return {
-    create, createDraft, get, refund, review, reviewContext, register, feed, bid, result, paymentRequired, snapshot,
+    create, createDraft, get, refund, review, reviewContext, register, feed, bid, result, paymentRequired, setApproval, snapshot,
     list() {
       return Array.from(jobs.values(), ({ id, work, status, openedAt, parent, handoff }) => ({
         id, capability: work.capability, status, openedAt, step: parent ? "draft" : handoff || handoffJobs.has(id) ? "extract" : undefined,
@@ -753,8 +783,10 @@ export function createExchange(chain: Chain, bidWindowMs: number, restored?: Exc
     },
     agents() {
       const now = seconds();
-      return Object.entries(live?.allowlist ?? {}).map(([wallet, approved]) => {
-        const solver = getAddress(wallet);
+      const wallets = new Set([...Object.keys(live?.allowlist ?? {}).map((wallet) => getAddress(wallet)), ...providerApprovals.keys()]);
+      return [...wallets].flatMap((solver) => {
+        const approved = approval(solver);
+        if (!approved?.length) return [];
         const profiles = registry.get(solver);
         let latest: Profile | undefined;
         const capabilities = Array.from(new Set(approved), (id) => {
@@ -762,7 +794,7 @@ export function createExchange(chain: Chain, bidWindowMs: number, restored?: Exc
           if (profile && (!latest || profile.validUntil > latest.validUntil)) latest = profile;
           return { id, connected: Boolean(available(solver, id, now)) };
         });
-        return { wallet: solver, name: latest?.name, connected: capabilities.some((capability) => capability.connected), capabilities };
+        return [{ wallet: solver, name: latest?.name, connected: capabilities.some((capability) => capability.connected), capabilities }];
       }).sort((first, second) => Number(second.connected) - Number(first.connected));
     },
     get eligible() { return Array.from(registry.keys()).filter((solver) => capabilities.some((capability) => available(solver, capability))).length; },

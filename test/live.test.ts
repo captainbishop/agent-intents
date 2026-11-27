@@ -6,14 +6,15 @@ import { test } from "node:test";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { setTimeout as wait } from "node:timers/promises";
+import { toHex } from "viem";
 import type { Address } from "viem";
 import { escrowAbi } from "../web/lib/contracts.ts";
 import { startChain } from "./fixtures/chain.ts";
 import { createExchange, DuplicateRequest, NoAvailableSolver } from "../web/lib/exchange.ts";
 import type { ExchangeSnapshot } from "../web/lib/exchange.ts";
-import { loadLiveConfiguration } from "../web/lib/live-chain.ts";
+import { connectLiveChain, loadLiveConfiguration } from "../web/lib/live-chain.ts";
 import { openLiveState } from "../web/lib/live-state.ts";
-import { bidTypes, feedTypes, leaseTypes, paymentRequiredTypes, seconds, submitAbi } from "../web/lib/solver-protocol.ts";
+import { bidTypes, feedTypes, leaseTypes, paymentRequiredTypes, resultProofTypes, seconds, submitAbi } from "../web/lib/solver-protocol.ts";
 import type { SolverOffer } from "../web/lib/solver-protocol.ts";
 import { expressionCapability, extractCapability, identifyArtifact } from "../web/lib/work.ts";
 import type { Capability } from "../web/lib/work.ts";
@@ -51,6 +52,172 @@ test("a live operator request is scoped to the deployment it opened", async () =
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await exchange.stop();
     chain.stop();
+  }
+});
+
+test("an operator admits an independent provider and can withdraw access while an award is being prepared", async ({ mock }) => {
+  const ledger = await startChain({ chainId: 1952 });
+  const [incumbent, newcomer] = ledger.solvers;
+  const key = (account: typeof ledger.buyer) => {
+    assert.ok("getHdKey" in account);
+    const privateKey = account.getHdKey().privateKey;
+    assert.ok(privateKey);
+    return toHex(privateKey);
+  };
+  let holdAward = false;
+  let preparingAward = false;
+  let resumeAward!: () => void;
+  const waitForRemoval = new Promise<void>((resolve) => { resumeAward = resolve; });
+  const realFetch = globalThis.fetch;
+  mock.method(globalThis, "fetch", async (input: Parameters<typeof fetch>[0], options?: RequestInit) => {
+    const rpc = String(input) === ledger.rpcUrl || String(input) === ledger.rpcUrl + "/";
+    const method = rpc && typeof options?.body === "string" ? JSON.parse(options.body).method : undefined;
+    if (holdAward && (method === "eth_fillTransaction" || method === "eth_estimateGas")) {
+      holdAward = false;
+      preparingAward = true;
+      await waitForRemoval;
+    }
+    const reply = await realFetch(input, options);
+    if (method === "eth_sendRawTransaction") {
+      const mined = await realFetch(ledger.rpcUrl, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "evm_mine", params: [] }) });
+      assert.equal(mined.ok, true);
+      await mined.json();
+    }
+    return reply;
+  });
+  const directory = await mkdtemp(join(tmpdir(), "agent-intents-approvals-"));
+  const chain = await connectLiveChain({
+    XLAYER_NETWORK: "testnet", XLAYER_RPC_URL: ledger.rpcUrl, XLAYER_ESCROW: ledger.escrow,
+    XLAYER_SETTLEMENT_TOKEN: ledger.token, TAPEOUT_PROCESSOR: ledger.processor, TAPEOUT_CIRCUIT_ID: ledger.circuitId,
+    LIVE_BUYER_PRIVATE_KEY: key(ledger.buyer), LIVE_AWARDER_PRIVATE_KEY: key(ledger.coordinator),
+    LIVE_VERIFIER_PRIVATE_KEY: key(ledger.verifier), WORKSPACE_ACCESS_TOKEN: "operator-local-test-only", AGENT_INTENTS_STATE_DIR: directory,
+  }).catch(async (error) => {
+    ledger.stop();
+    await rm(directory, { recursive: true, force: true });
+    throw error;
+  });
+  const allowlist = { [incumbent.address]: [extractCapability as Capability] };
+  const binding = chain.escrow + ":provider-approvals";
+  let state = openLiveState(directory, binding);
+  const market = createExchange(chain, 2200, state.exchange, { allowlist, save: state.save });
+  const authorization = "Basic " + Buffer.from("operator:local-test").toString("base64");
+  const assetBody = { "index.html": Buffer.alloc(0), "globals.css": Buffer.alloc(0), "app.js": Buffer.alloc(0) };
+  const settings = { chain, exchange: market, live: true, testFixtures: false, access: Buffer.from(authorization), assetBody };
+  const operator = createServer(workspaceHandler(settings));
+  const providers = createServer(workspaceHandler({ ...settings, providersOnly: true }));
+  async function listen(server: typeof operator) {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    return "http://127.0.0.1:" + address.port;
+  }
+  const scope = { Authorization: authorization, "X-Workspace-Deployment": "1952." + chain.escrow + "." + chain.buyer.address };
+  const approval = (base: string, wallet: Address, capabilities: Capability[], headers: Record<string, string> = scope, previous: Capability[] = []) =>
+    fetch(base + "/api/agents/" + wallet, { method: "PUT", headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify({ capabilities, previous }) });
+  const lease = async (account: typeof incumbent, capability = extractCapability as Capability) => {
+    const terms = { solver: account.address, capability, name: "Provider " + account.address.slice(0, 6), validUntil: seconds() + 45 };
+    const signature = await account.signTypedData({ domain: chain.domain, types: leaseTypes, primaryType: "SolverLease",
+      message: { ...terms, validUntil: BigInt(terms.validUntil) } });
+    return { ...terms, signature };
+  };
+  const feed = async (base: string, account: typeof incumbent) => {
+    const validUntil = seconds() + 45;
+    const proof = await account.signTypedData({ domain: chain.domain, types: feedTypes, primaryType: "SolverFeed",
+      message: { solver: account.address, validUntil: BigInt(validUntil) } });
+    return fetch(base + "/api/solvers/" + account.address + "/jobs", {
+      headers: { "X-Solver-Expires": String(validUntil), "X-Solver-Proof": proof },
+    });
+  };
+  try {
+    const [operatorUrl, providerUrl] = await Promise.all([listen(operator), listen(providers)]);
+    const list = () => fetch(operatorUrl + "/api/agents", { headers: scope }).then((response) => response.json());
+    const joinPool = async (account: typeof incumbent, capability?: Capability) => fetch(providerUrl + "/api/solvers", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(await lease(account, capability)),
+    });
+    assert.equal((await joinPool(newcomer)).status, 403);
+    assert.equal((await approval(providerUrl, newcomer.address, [extractCapability])).status, 404);
+    assert.equal((await approval(operatorUrl, newcomer.address, [extractCapability], {})).status, 401);
+    assert.equal((await approval(operatorUrl, newcomer.address, [extractCapability], { Authorization: authorization })).status, 409);
+    assert.equal((await approval(operatorUrl, newcomer.address, [extractCapability], { ...scope, Origin: "https://other.example" })).status, 403);
+    assert.equal((await approval(operatorUrl, newcomer.address, ["invoice.reconcile"])).status, 400);
+    assert.equal((await approval(operatorUrl, newcomer.address, [extractCapability])).status, 200);
+    assert.deepEqual((await list()).find(({ wallet }: { wallet: Address }) => wallet === newcomer.address),
+      { wallet: newcomer.address, connected: false, capabilities: [{ id: extractCapability, connected: false }] });
+    assert.equal((await joinPool(newcomer, expressionCapability)).status, 403);
+    assert.equal((await joinPool(incumbent)).status, 200);
+    assert.equal((await joinPool(newcomer)).status, 200);
+    assert.equal((await list()).filter(({ connected }: { connected: boolean }) => connected).length, 2);
+
+    const work = { capability: extractCapability, document: "Project: Haven\nRelease: 9.1\nOwner: Folake" };
+    const opened = await fetch(operatorUrl + "/api/intents", { method: "POST", headers: { ...scope, "Content-Type": "application/json" },
+      body: JSON.stringify({ work, maxFee: "5.00", minutes: 3, selection: "lowest_fee", requestId: randomUUID() }) });
+    assert.equal(opened.status, 202);
+    const { id } = await opened.json();
+    holdAward = true;
+    for (const [account, fee] of [[incumbent, 1_000_000n], [newcomer, 2_000_000n]] as const) {
+      const offer = { solver: account.address, fee, etaSeconds: 10, validUntil: market.get(id)!.deadline };
+      const signature = await account.signTypedData({ domain: chain.domain, types: bidTypes, primaryType: "Bid",
+        message: { ...offer, intentId: id, validUntil: BigInt(offer.validUntil) } });
+      const bid = await fetch(providerUrl + "/api/intents/" + id + "/bids", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...offer, fee: String(fee), signature }) });
+      assert.equal(bid.status, 200);
+    }
+    for (let attempt = 0; !preparingAward; attempt++) {
+      assert.ok(attempt < 80, "The award did not reach the RPC preparation step.");
+      await wait(100);
+    }
+    assert.equal((await approval(operatorUrl, incumbent.address, [], scope, [extractCapability])).status, 200);
+    assert.equal((await approval(operatorUrl, incumbent.address, [], scope, [extractCapability])).status, 200);
+    assert.equal((await approval(operatorUrl, incumbent.address, [expressionCapability], scope, [extractCapability])).status, 409);
+    assert.equal((await joinPool(incumbent)).status, 403);
+    assert.equal((await feed(providerUrl, incumbent)).status, 403);
+    resumeAward();
+    for (let attempt = 0; !market.get(id)?.award; attempt++) {
+      assert.ok(attempt < 80, "The remaining provider did not receive the award.");
+      await wait(100);
+    }
+    assert.equal(market.get(id)?.winner?.solver, newcomer.address);
+    assert.equal(market.get(id)?.excludedBids[0]?.reason, "provider_unavailable");
+    const [assigned] = await (await feed(providerUrl, newcomer)).json();
+    assert.equal(assigned.id, id);
+    assert.equal(assigned.work.document, work.document);
+    assert.equal((await approval(operatorUrl, newcomer.address, [expressionCapability], scope, [extractCapability])).status, 200);
+    assert.deepEqual(await (await feed(providerUrl, newcomer)).json(), []);
+    const artifact = { kind: "fields", fields: { project: "Haven", release: "9.1", owner: "Folake" } } as const;
+    const resultId = identifyArtifact(id, artifact);
+    const { transactionHash: submission } = await ledger.write(newcomer, chain.escrow, submitAbi, "submit", [id, resultId]);
+    const proof = await newcomer.signTypedData({ domain: chain.domain, types: resultProofTypes, primaryType: "SolverResult",
+      message: { intentId: id, submission, resultId } });
+    const published = await fetch(providerUrl + "/api/intents/" + id + "/results", { method: "POST",
+      headers: { "Content-Type": "application/json", "X-Solver-Result-Proof": proof }, body: JSON.stringify({ artifact, submission }) });
+    assert.equal(published.status, 200);
+    assert.equal(market.get(id)?.settlement?.paid, "2.00");
+    assert.equal(market.get(id)?.policyEvaluated, true);
+    await market.stop();
+    state.close();
+    state = openLiveState(directory, binding);
+    const restored = createExchange(chain, 1200, state.exchange, { allowlist, save: state.save });
+    try {
+      assert.deepEqual(restored.agents().map(({ wallet, connected }) => ({ wallet, connected })),
+        [{ wallet: newcomer.address, connected: false }]);
+      assert.equal(await restored.register(await lease(incumbent)), false);
+      assert.equal(await restored.register(await lease(newcomer)), false);
+      assert.equal(await restored.register(await lease(newcomer, expressionCapability)), true);
+    } finally {
+      await restored.stop();
+    }
+  } finally {
+    resumeAward();
+    await Promise.all([operator, providers].map((server) => new Promise<void>((resolve) => server.close(() => resolve()))));
+    await market.stop();
+    state.close();
+    ledger.stop();
+    await rm(directory, { recursive: true, force: true });
   }
 });
 

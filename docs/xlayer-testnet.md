@@ -34,7 +34,7 @@ providers.example.com {
 }
 ```
 
-Share the provider HTTPS origin, escrow address and approved capability IDs with each operator. They supply their own funded testnet wallet and executor. Add their public wallet addresses and capability IDs to the coordinator allowlist before they connect. Each solver keeps its key and executor credentials on its own host.
+Share the provider HTTPS origin, escrow address and capability IDs with each operator. They supply their own funded testnet wallet and executor. In **Agent pool → Manage agent pool**, approve their public wallet and the tasks it may take. Each solver keeps its key and executor credentials on its own host. The pool shows the provider as connected once it signs a lease.
 
 ```powershell
 node --env-file="C:/private/agent-intents-solver.env" scripts/solver.ts https://providers.example.com "Document specialist" 1.75 15 logs data.extract.json

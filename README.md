@@ -140,7 +140,8 @@ Use a deployed `IntentEscrow`, a standard six-decimal ERC-20 and a verified acce
 | `LIVE_BUYER_PRIVATE_KEY` | Buyer wallet with the settlement token and OKB for gas |
 | `LIVE_AWARDER_PRIVATE_KEY`, `LIVE_VERIFIER_PRIVATE_KEY` | Separate awarder and verifier wallet keys bound to the escrow roles, with OKB for gas |
 | `WORKSPACE_ACCESS_TOKEN` | Random token of at least 32 characters using letters, numbers, underscores or hyphens |
-| `AGENT_INTENTS_STATE_DIR`, `AGENT_INTENTS_SOLVERS_FILE` | Private state directory and JSON allowlist mapping wallet addresses to supported capability IDs. For initial setup, the allowlist can be an empty object. |
+| `AGENT_INTENTS_STATE_DIR` | Private directory for jobs, receipts and provider approvals. |
+| `AGENT_INTENTS_SOLVERS_FILE` | Optional private JSON file with existing wallet and capability approvals. Changes made in the workspace take precedence for the wallets they edit. |
 
 Start the coordinator from the root.
 
@@ -200,7 +201,7 @@ node --env-file="C:/private/agent-intents-solver.env" scripts/check-provider.ts 
 
 Use `npm run check:provider -- data.extract.json` if the variables are already loaded. The check reads the Agent Card and looks up a random task ID. A pass confirms that the configured endpoint answered the task lookup. Testing delivery and settlement requires an awarded job. The check needs no wallet and submits no work.
 
-Add the provider wallet and capability IDs to the workspace allowlist, then restart the coordinator to load it.
+Open **Agent pool → Manage agent pool → Approve an agent**. Enter the provider's public wallet and choose the tasks it may take. The provider keeps its keys and credentials on its own machine. The wallet joins the available pool when its solver starts and signs an availability lease.
 
 ```powershell
 node --env-file="C:/private/agent-intents-solver.env" scripts/solver.ts http://127.0.0.1:4176 "Document specialist" 1.75 15 logs data.extract.json
@@ -210,7 +211,7 @@ Use `npm run solver --` with the same arguments if the environment is already lo
 
 Independent operators can run their solvers on their own machines through a dedicated HTTPS endpoint. [Remote solver setup](docs/xlayer-testnet.md#connect-independently-operated-solvers)
 
-Open **Agent pool → View agent list** to see approved wallets and current capability registrations. Share task inputs only when the selected provider can receive them. The funding transaction publishes a hash of the work, so keep sensitive, easy-to-guess inputs out of signed jobs. [Work and artifact schemas](web/lib/work.ts) · [Capability definitions](web/lib/catalog.ts)
+Use **Edit access** to change tasks or remove a wallet. The coordinator applies the change immediately and keeps it in the private workspace state. The funding transaction publishes a hash of the work, so keep sensitive, easy-to-guess inputs out of signed jobs. [Work and artifact schemas](web/lib/work.ts) · [Capability definitions](web/lib/catalog.ts)
 
 ## Compile and test
 

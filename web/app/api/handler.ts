@@ -7,10 +7,11 @@ import { DraftUnavailable, DuplicateRequest, NoAvailableSolver } from "../../lib
 import type { Chain, createExchange } from "../../lib/exchange.ts";
 import { feedProofSchema, leaseSchema, offerSchema, resultProofSchema, resultSchema } from "../../lib/solver-protocol.ts";
 import { selectionModes } from "../../lib/selection.ts";
-import { extractCapability, invoice, invoiceCapability, sampleWork, scenarioSchema, validWork, workRequestSchema } from "../../lib/work.ts";
+import { capabilities, capabilitySchema, extractCapability, invoice, invoiceCapability, sampleWork, scenarioSchema, validWork, workRequestSchema } from "../../lib/work.ts";
 import { catalog, categoryList, defaultChecklist } from "../../lib/catalog.ts";
 import { interpretIntent, routeRequestSchema } from "../../lib/routing.ts";
 import { handoffSchema } from "../../lib/handoff.ts";
+import { deploymentAddress } from "../../lib/deployment.ts";
 
 const requestSchema = z.object({
   scenario: scenarioSchema.optional(),
@@ -23,6 +24,8 @@ const requestSchema = z.object({
 }).strict();
 const draftRequestSchema = requestSchema.pick({ maxFee: true, minutes: true, selection: true, requestId: true })
   .required({ requestId: true }).extend({ brief: handoffSchema });
+const liveCapabilities = z.array(capabilitySchema.exclude([invoiceCapability])).max(capabilities.length - 1);
+const approvalSchema = z.object({ capabilities: liveCapabilities, previous: liveCapabilities }).strict();
 
 const assets = {
   "/": ["index.html", "text/html; charset=utf-8"],
@@ -91,8 +94,9 @@ export function workspaceHandler({ chain, exchange, live, testFixtures, provider
       }
     }
     const expectedDeployment = request.headers["x-workspace-deployment"];
+    const approvalPath = method === "PUT" && /^\/api\/agents\/([^/]+)$/.exec(path);
     const operatorWrite = method === "POST" && (path === "/api/intents" || /^\/api\/intents\/0x[\da-f]{64}\/(?:review|refund|draft)$/.test(path));
-    const requireDeployment = live && operatorWrite && (testnet || origin || request.headers["sec-fetch-mode"]);
+    const requireDeployment = live && (approvalPath || (operatorWrite && (testnet || origin || request.headers["sec-fetch-mode"])));
     if ((expectedDeployment !== undefined || requireDeployment) && expectedDeployment !== deployment) {
       return json(response, 409, { error: "The workspace deployment changed. Reload this page before continuing." });
     }
@@ -120,6 +124,15 @@ export function workspaceHandler({ chain, exchange, live, testFixtures, provider
         });
       }
       if (method === "GET" && path === "/api/agents" && live) return json(response, 200, exchange.agents());
+      if (approvalPath && live && access) {
+        const wallet = deploymentAddress.safeParse(approvalPath[1]);
+        if (!wallet.success) return json(response, 400, { error: "Enter a valid provider wallet address." });
+        const input = approvalSchema.safeParse(await readJson(request).catch(() => undefined));
+        if (!input.success) return json(response, 400, { error: "Choose capabilities from the live workspace." });
+        const saved = exchange.setApproval(wallet.data, input.data.capabilities, input.data.previous);
+        if (saved === "saved") return json(response, 200, exchange.agents());
+        if (saved === "conflict") return json(response, 409, { error: "Agent access changed. Reopen the editor to see the latest access." });
+      }
       if (method === "GET" && path === "/api/jobs" && live) return json(response, 200, exchange.list());
       if (method === "POST" && path === "/api/route") {
         const input = routeRequestSchema.safeParse(await readJson(request).catch(() => undefined));

@@ -6,6 +6,8 @@ const fields = $("job-fields");
 const requestInput = $("request");
 const jobHistory = $("job-history");
 const agentDirectory = $("agent-directory");
+const agentEditor = $("agent-editor");
+const agentForm = $("agent-form");
 let routePending = false;
 let proposal;
 let draftRequestId;
@@ -30,6 +32,10 @@ let workspaceDeployment;
 let tokenSymbol = "";
 let refreshingPool = false;
 let agentListVersion;
+let poolRevision = 0;
+let listedAgents = new Map();
+let editingAgent;
+let savingAgent = false;
 
 const phases = {
   funding: ["Confirming escrow", "active", -1],
@@ -76,6 +82,14 @@ const setError = (message, id = "form-error") => {
   $(id).hidden = !message;
   $(id).textContent = message ?? "";
 };
+function showToast(message) {
+  const toast = $("toast");
+  toast.textContent = message;
+  toast.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { toast.hidden = true; }, 2100);
+}
+
 const post = (body) => ({
   method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
 });
@@ -99,7 +113,7 @@ async function api(path, options) {
   const response = await fetch(path, options);
   const data = await response.json();
   if (!response.ok) {
-    const error = new Error(data.error || "The demo cannot load this request.");
+    const error = new Error(data.error || "The workspace couldn’t complete this request.");
     error.status = response.status;
     throw error;
   }
@@ -107,14 +121,17 @@ async function api(path, options) {
 }
 
 function renderAgentList(agents) {
+  $("pool-count").textContent = agents.filter(({ connected }) => connected).length;
   const version = JSON.stringify(agents);
   if (version === agentListVersion) return;
   agentListVersion = version;
+  listedAgents = new Map(agents.map((agent) => [agent.wallet, agent]));
   const list = $("agent-list");
+  const focusedWallet = document.activeElement?.dataset.editAgent;
   const message = $("agent-list-message");
   list.hidden = !agents.length;
   message.hidden = Boolean(agents.length);
-  message.textContent = agents.length ? "" : "No agents have been approved yet.";
+  message.textContent = agents.length ? "" : "Approve a provider’s wallet to let it join the pool.";
   const connection = (connected) => '<span class="agent-connection' + (connected ? ' connected">Connected' : '">Offline') + '</span>';
   list.innerHTML = agents.map((agent) => {
     const capabilities = agent.capabilities.map(({ id, connected }) =>
@@ -122,23 +139,90 @@ function renderAgentList(agents) {
     return '<li class="agent-entry"><div class="agent-entry-header"><strong>' +
       escape(agent.name ?? "Approved wallet") + "</strong>" + connection(agent.connected) +
       "</div><code>" + escape(agent.wallet) + '</code><ul class="agent-capabilities" role="list">' +
-      capabilities + "</ul></li>";
+      capabilities + '</ul><button type="button" class="secondary sample-action agent-edit" data-edit-agent="' +
+      escape(agent.wallet) + '">Edit access</button></li>';
   }).join("");
+  if (focusedWallet) focusAgentAction(focusedWallet);
+}
+
+function focusAgentAction(wallet) {
+  const edit = [...$("agent-list").querySelectorAll("[data-edit-agent]")].find((button) => button.dataset.editAgent === wallet);
+  (edit ?? $("agent-add")).focus();
+}
+
+function showAgentEditor(agent) {
+  editingAgent = agent;
+  const wallet = $("agent-wallet");
+  wallet.value = agent?.wallet ?? "";
+  wallet.readOnly = Boolean(agent);
+  const allowed = new Set(agent?.capabilities.map(({ id }) => id));
+  for (const input of $("agent-capability-options").querySelectorAll("input")) input.checked = allowed.has(input.value);
+  setError(undefined, "agent-capabilities-error");
+  setAgentRemoval(false);
+  agentEditor.showModal();
+  if (agent) $("agent-capability-options").querySelector("input:checked")?.focus();
+  else wallet.focus();
+}
+
+function setAgentRemoval(removing) {
+  $("agent-editor-title").textContent = removing ? "Remove agent access?" : editingAgent ? "Edit agent access" : "Approve an agent";
+  $("agent-remove").hidden = !editingAgent || removing;
+  $("agent-remove-note").hidden = !removing;
+  $("agent-edit-fields").hidden = removing;
+  $("agent-save").textContent = removing ? "Remove access" : editingAgent ? "Save access" : "Approve agent";
+  $("agent-cancel").textContent = removing ? "Go back" : "Cancel";
+  setError(undefined, "agent-editor-error");
+}
+
+async function saveAgent(event) {
+  event.preventDefault();
+  if (savingAgent) return;
+  const removing = !$("agent-remove-note").hidden;
+  const wallet = $("agent-wallet").value.trim();
+  const capabilities = removing ? [] : new FormData(agentForm).getAll("capability");
+  if (!removing && !capabilities.length) {
+    setError("Choose at least one task for this agent.", "agent-capabilities-error");
+    $("agent-capability-options").querySelector("input")?.focus();
+    return;
+  }
+  const previous = editingAgent?.capabilities.map(({ id }) => id) ?? [];
+  const save = $("agent-save");
+  const label = save.textContent;
+  savingAgent = true;
+  for (const control of agentForm.querySelectorAll("button, input")) control.disabled = true;
+  save.textContent = removing ? "Removing…" : "Saving…";
+  setError(undefined, "agent-editor-error");
+  try {
+    const agents = await api("/api/agents/" + wallet, { ...post({ capabilities, previous }), method: "PUT" });
+    poolRevision++;
+    renderAgentList(agents);
+    agentEditor.close();
+    showToast(removing ? "Agent access removed." : editingAgent ? "Agent access updated." : "Agent approved. It can connect to the pool.");
+  } catch (error) {
+    setError(error.message, "agent-editor-error");
+  } finally {
+    savingAgent = false;
+    for (const control of agentForm.querySelectorAll("button, input")) control.disabled = false;
+    save.textContent = label;
+    if (agentEditor.open) save.focus();
+  }
 }
 
 async function refreshAgentPool() {
   if (!live || document.hidden || refreshingPool) return;
   refreshingPool = true;
   const open = agentDirectory.open;
+  const revision = poolRevision;
   try {
     if (open) {
       const agents = await api("/api/agents");
-      $("pool-count").textContent = agents.filter(({ connected }) => connected).length;
-      renderAgentList(agents);
+      if (revision === poolRevision) renderAgentList(agents);
     } else {
-      $("pool-count").textContent = (await api("/api/catalog")).eligible;
+      const { eligible } = await api("/api/catalog");
+      if (revision === poolRevision) $("pool-count").textContent = eligible;
     }
   } catch {
+    if (revision !== poolRevision) return;
     $("pool-count").textContent = "Unavailable";
     if (open) {
       agentListVersion = undefined;
@@ -870,16 +954,12 @@ document.addEventListener("click", async (event) => {
     }
   }
   if (target.dataset.copy) {
-    const toast = $("toast");
     try {
       await navigator.clipboard.writeText(target.dataset.copy);
-      toast.textContent = "Copied";
+      showToast("Copied");
     } catch {
-      toast.textContent = target.dataset.copy;
+      showToast(target.dataset.copy);
     }
-    toast.hidden = false;
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { toast.hidden = true; }, 2100);
   }
   if (target.hasAttribute("data-refund") && currentJob) {
     const id = currentJob;
@@ -931,6 +1011,31 @@ try {
   definitions = new Map(config.catalog.map((definition) => [
     definition.id, definition.input === "brief" ? { title: categoryLabels.get(definition.category) } : definition,
   ]));
+  if (live) {
+    $("agent-capability-options").innerHTML = [...definitions].map(([id, { title }]) =>
+      '<label class="agent-option"><input type="checkbox" name="capability" value="' + escape(id) + '">' + escape(title) + "</label>",
+    ).join("");
+    $("agent-add").addEventListener("click", () => showAgentEditor());
+    $("agent-list").addEventListener("click", (event) => {
+      const wallet = event.target.closest("[data-edit-agent]")?.dataset.editAgent;
+      if (wallet && listedAgents.has(wallet)) showAgentEditor(listedAgents.get(wallet));
+    });
+    $("agent-remove").addEventListener("click", () => {
+      setAgentRemoval(true);
+      $("agent-cancel").focus();
+    });
+    $("agent-cancel").addEventListener("click", () => {
+      if ($("agent-remove-note").hidden) agentEditor.close();
+      else {
+        setAgentRemoval(false);
+        $("agent-remove").focus();
+      }
+    });
+    $("agent-capability-options").addEventListener("change", () => setError(undefined, "agent-capabilities-error"));
+    agentForm.addEventListener("submit", saveAgent);
+    agentEditor.addEventListener("cancel", (event) => { if (savingAgent) event.preventDefault(); });
+    agentEditor.addEventListener("close", () => focusAgentAction(editingAgent?.wallet));
+  }
   setInterval(() => void refreshHistory(), 2500);
   const onFork = config.processorSource === "xlayer-fork";
   const onTestnet = config.processorSource === "xlayer-testnet";

@@ -1,5 +1,5 @@
 import { readFile, realpath } from "node:fs/promises";
-import { createWalletClient } from "viem";
+import { createWalletClient, encodeFunctionData } from "viem";
 import type { Abi, Address, Hex, LocalAccount } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { z } from "zod";
@@ -15,7 +15,7 @@ const configuration = deploymentSchema.extend({
   LIVE_AWARDER_PRIVATE_KEY: privateKey,
   LIVE_VERIFIER_PRIVATE_KEY: privateKey,
   AGENT_INTENTS_STATE_DIR: z.string().min(1),
-  AGENT_INTENTS_SOLVERS_FILE: z.string().min(1),
+  AGENT_INTENTS_SOLVERS_FILE: z.string().optional(),
   WORKSPACE_ACCESS_TOKEN: z.string().regex(/^[\w-]{32,}$/),
 });
 const allowlistSchema = z.record(deploymentAddress, z.array(capabilitySchema).min(1))
@@ -28,6 +28,7 @@ export async function loadLiveConfiguration(environment: NodeJS.ProcessEnv = pro
     throw new Error("Live workspace configuration is missing or invalid: " + keys.join(", ") + ".");
   }
   const config = parsed.data;
+  if (!config.AGENT_INTENTS_SOLVERS_FILE) return { config, allowlist: {} };
   const allowlistPath = await realpath(config.AGENT_INTENTS_SOLVERS_FILE);
   if (isRepositoryPath(allowlistPath)) throw new Error("Keep the live solver allowlist outside the repository.");
   const allowlist = allowlistSchema.safeParse(JSON.parse(await readFile(allowlistPath, "utf8")));
@@ -50,16 +51,29 @@ export async function connectLiveChain(config: z.output<typeof configuration>) {
   let transactions = Promise.resolve();
   function write(signer: LocalAccount, address: Address, abi: Abi, functionName: string, args: readonly unknown[], beforeSend?: () => void) {
     const transaction = transactions.then(async () => {
-      beforeSend?.();
+      const wallet = createWalletClient({ account: signer, chain, transport });
+      const failed = () => new Error("Could not confirm the X Layer " + functionName + " transaction.");
+      let signedTransaction: Hex | undefined;
+      if (beforeSend) {
+        try {
+          const data = encodeFunctionData({ abi, functionName, args });
+          const prepared = await wallet.prepareTransactionRequest({ to: address, data });
+          signedTransaction = await wallet.signTransaction(prepared);
+        } catch {
+          throw failed();
+        }
+        // An approval can change while the RPC prepares the transaction.
+        beforeSend();
+      }
       try {
-        const wallet = createWalletClient({ account: signer, chain, transport });
-        const hash = await wallet.writeContract({ address, abi, functionName, args });
+        const hash = signedTransaction ? await wallet.sendRawTransaction({ serializedTransaction: signedTransaction }) :
+          await wallet.writeContract({ address, abi, functionName, args });
         const receipt = await publicClient.waitForTransactionReceipt({ hash, confirmations: 2, timeout: 45000 });
         if (receipt.status !== "success") throw new RevertedTransaction("Transaction reverted: " + functionName);
         return receipt;
       } catch (error) {
         if (error instanceof RevertedTransaction) throw error;
-        throw new Error("Could not confirm the X Layer " + functionName + " transaction.");
+        throw failed();
       }
     });
     transactions = transaction.then(() => {}, () => {});

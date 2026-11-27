@@ -27,7 +27,8 @@ export function openLiveState(directory: string, binding: string) {
     writeFileSync(lock, String(process.pid));
     const stored = existsSync(statePath) ? deserialize(readFileSync(statePath)) : undefined;
     if (stored && (stored.version !== 1 || stored.binding !== binding || !Array.isArray(stored.exchange?.jobs) ||
-      typeof stored.exchange.nonce !== "bigint" || !(stored.exchange.trackRecords instanceof Map))) {
+      typeof stored.exchange.nonce !== "bigint" || !(stored.exchange.trackRecords instanceof Map) ||
+      (stored.exchange.providerApprovals !== undefined && !(stored.exchange.providerApprovals instanceof Map)))) {
       throw new Error("Live workspace state belongs to another deployment or could not be read.");
     }
     return {

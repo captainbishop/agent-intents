@@ -38,8 +38,8 @@ const mnemonic = "test test test test test test test test test test test junk";
 type Deployment = { processor: Address; circuitId: bigint; token: Address; escrow: Address };
 export type ChainSnapshot = Deployment & { state: Hex };
 
-export async function startChain({ xlayerFork = false, snapshot }: {
-  xlayerFork?: boolean; snapshot?: ChainSnapshot;
+export async function startChain({ xlayerFork = false, snapshot, chainId = 31337 }: {
+  xlayerFork?: boolean; snapshot?: ChainSnapshot; chainId?: number;
 } = {}) {
   if (xlayerFork && snapshot) throw new Error("Saved sessions use the offline local chain.");
   const upstream = process.env.XLAYER_RPC_URL ?? "https://xlayer.drpc.org";
@@ -51,7 +51,7 @@ export async function startChain({ xlayerFork = false, snapshot }: {
   }
   const port = await openPort();
   const chain = defineChain({
-    id: 31337,
+    id: chainId,
     name: xlayerFork ? "X Layer local fork" : "Local demo chain",
     nativeCurrency: { name: "Test Ether", symbol: "ETH", decimals: 18 },
     rpcUrls: { default: { http: ["http://127.0.0.1:" + port] } },

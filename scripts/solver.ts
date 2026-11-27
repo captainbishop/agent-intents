@@ -41,6 +41,7 @@ type QueueItem = {
   id: Hex; state: "open" | "awarded"; capability: Work["capability"]; work?: Work; specHash: Hex; buyerReview: boolean;
   funding: Hex; award?: Hex; startBlock: string; endBlock?: string; deadline: number; maxFee: string;
 };
+type PendingResult = { result: SolverResult; proof: Hex; expires: number };
 
 async function request(path: string, body?: unknown, headers: Record<string, string> = {}) {
   return fetch(coordinator + path, {
@@ -105,7 +106,7 @@ if (rpcChainId !== catalog.chainId) throw new Error("Could not verify the solver
 const wallet = createWalletClient({ chain, transport, account: signer });
 const domain = { name: "AgentIntents", version: "1", chainId: catalog.chainId, verifyingContract: getAddress(catalog.escrow) };
 const bids = new Map<Hex, number>();
-const submissions = new Map<Hex, { result: SolverResult; proof: Hex; expires: number }>();
+const submissions = new Map<Hex, PendingResult>();
 const stoppedDispatches = new Map<Hex, number>();
 const committedSpecs = new Map<Hex, Hex>();
 const verifiedAwards = new Map<Hex, bigint>();
@@ -315,12 +316,18 @@ async function deliver(job: QueueItem) {
     record = { result: { ...evidence, submission }, proof, expires: job.deadline };
     submissions.set(job.id, record);
   }
+  await publishResult(job.id, record);
+}
+
+async function publishResult(id: Hex, record: PendingResult) {
   const receipt = await client.waitForTransactionReceipt({ hash: record.result.submission });
   if (receipt.status !== "success") {
-    submissions.delete(job.id);
+    submissions.delete(id);
     throw new Error("The solver submission reverted");
   }
-  await request("/api/intents/" + job.id + "/results", record.result, { "X-Solver-Result-Proof": record.proof });
+  const response = await request("/api/intents/" + id + "/results", record.result, { "X-Solver-Result-Proof": record.proof });
+  if (!response.ok) throw new Error("The coordinator has not accepted the result.");
+  submissions.delete(id);
 }
 
 let shuttingDown = false;
@@ -336,6 +343,10 @@ console.log(name + " · " + solver);
 let delivery: Promise<void> | undefined;
 while (!shuttingDown) {
   try {
+    if (hasExecutor && !delivery) {
+      const pending = Array.from(submissions).find(([, result]) => result.expires > seconds());
+      if (pending) delivery = publishResult(...pending).catch(reportRetry).finally(() => { delivery = undefined; });
+    }
     if (seconds() >= nextHeartbeat) {
       if (swarm) void refreshLease().catch(reportRetry);
       else await refreshLease();
