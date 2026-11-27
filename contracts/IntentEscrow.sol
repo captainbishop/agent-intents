@@ -25,6 +25,7 @@ contract IntentEscrow is EIP712, ReentrancyGuard {
         uint256 maxFee;
         uint64 deadline;
         uint8 selectionMode;
+        bool buyerReview;
         uint256 nonce;
         bytes32 policyHash;
     }
@@ -39,6 +40,7 @@ contract IntentEscrow is EIP712, ReentrancyGuard {
         address principal;
 
         uint32 expectedValue;
+        bool buyerReview;
         uint64 deadline;
         uint256 maxFee;
         address solver;
@@ -48,7 +50,7 @@ contract IntentEscrow is EIP712, ReentrancyGuard {
     }
 
     bytes32 private constant INTENT_TYPEHASH = keccak256(
-        "Intent(address principal,bytes32 specHash,uint32 expectedValue,uint256 maxFee,uint64 deadline,uint8 selectionMode,uint256 nonce,bytes32 policyHash)"
+        "Intent(address principal,bytes32 specHash,uint32 expectedValue,uint256 maxFee,uint64 deadline,uint8 selectionMode,bool buyerReview,uint256 nonce,bytes32 policyHash)"
     );
     bytes32 private constant BID_TYPEHASH =
         keccak256("Bid(bytes32 intentId,address solver,uint256 fee,uint32 etaSeconds,uint64 validUntil)");
@@ -74,7 +76,7 @@ contract IntentEscrow is EIP712, ReentrancyGuard {
     error InvalidState();
     error Expired();
 
-    event IntentOpened(bytes32 indexed id, address indexed principal, uint256 maxFee, uint8 selectionMode, bytes32 specHash);
+    event IntentOpened(bytes32 indexed id, address indexed principal, uint256 maxFee, uint8 selectionMode, bytes32 specHash, bool buyerReview);
     event SolverAwarded(bytes32 indexed id, address indexed solver, uint256 fee);
     event ResultSubmitted(bytes32 indexed id, bytes32 indexed resultId);
     event PolicyEvaluated(bytes32 indexed id, uint256 indexed circuitId, uint32 actualValue, bool accepted);
@@ -99,6 +101,7 @@ contract IntentEscrow is EIP712, ReentrancyGuard {
     function open(Intent calldata intent, bytes calldata signature) external nonReentrant returns (bytes32 id) {
         if (
             intent.maxFee == 0 || intent.expectedValue == 0 || intent.principal == address(0)
+            || (intent.buyerReview && intent.expectedValue != 1)
             || intent.specHash == bytes32(0) || intent.deadline <= block.timestamp || intent.selectionMode > 2
             || intent.policyHash != policyHash || usedNonces[intent.principal][intent.nonce]
         ) revert InvalidIntent();
@@ -111,6 +114,7 @@ contract IntentEscrow is EIP712, ReentrancyGuard {
             principal: intent.principal,
 
             expectedValue: intent.expectedValue,
+            buyerReview: intent.buyerReview,
             deadline: intent.deadline,
             maxFee: intent.maxFee,
             solver: address(0),
@@ -120,7 +124,7 @@ contract IntentEscrow is EIP712, ReentrancyGuard {
         });
 
         token.safeTransferFrom(intent.principal, address(this), intent.maxFee);
-        emit IntentOpened(id, intent.principal, intent.maxFee, intent.selectionMode, intent.specHash);
+        emit IntentOpened(id, intent.principal, intent.maxFee, intent.selectionMode, intent.specHash, intent.buyerReview);
     }
 
     /// @notice Award a live, signed bid within the buyer's fee and time limits.
@@ -160,7 +164,9 @@ contract IntentEscrow is EIP712, ReentrancyGuard {
         if (block.timestamp >= job.deadline) revert Expired();
 
         bytes32 proof = _hashTypedDataV4(keccak256(abi.encode(EVIDENCE_TYPEHASH, id, job.resultId, actualValue)));
-        if (!SignatureChecker.isValidSignatureNow(verifier, proof, signature)) revert Unauthorized();
+        if (job.buyerReview && actualValue > 1) revert InvalidEvidence();
+        address reviewer = job.buyerReview ? job.principal : verifier;
+        if (!SignatureChecker.isValidSignatureNow(reviewer, proof, signature)) revert Unauthorized();
 
         bytes memory result = processor.eval{gas: 3_500_000}(circuitId, bytes.concat(
             _littleEndian(job.expectedValue), _littleEndian(actualValue)

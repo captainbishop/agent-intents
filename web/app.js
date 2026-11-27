@@ -11,11 +11,18 @@ let toastTimer;
 let posting = false;
 let restoringJob = false;
 let availabilityByTask = {};
+let definitions = new Map();
+let checklistDefaults = [];
+let renderedTask;
+let reviewPending = false;
+let reviewContext;
+const drafts = new Map();
 
 const phases = {
   matching: ["Finding solvers", "active", 0],
   awarded: ["Awarded", "active", 1],
   verifying: ["Verifying", "active", 2],
+  awaiting_review: ["Needs your review", "warning", 2],
   paid: ["Paid", "success", 4],
   refunded: ["Refunded", "warning", 4],
   no_match: ["No match", "warning", 0],
@@ -25,11 +32,8 @@ const priorities = { balanced: "Balanced", lowest_fee: "Favor lower fees", faste
 const invoiceTask = "invoice.reconcile";
 const extractTask = "data.extract.json";
 const expressionTask = "code.implement.expression";
-const taskCopy = {
-  [invoiceTask]: ["Reconcile a stablecoin payment", "Payment amount must equal the invoice total."],
-  [extractTask]: ["Turn a source document into JSON", "All three fields must match the source text."],
-  [expressionTask]: ["Deliver an expression that passes tests", "The expression must return the expected result for every test."],
-};
+const activeStatuses = ["matching", "awarded", "verifying", "awaiting_review", "interrupted"];
+const reviewKeyName = "agent-intents.review-key";
 
 const escape = (input) => String(input ?? "").replace(/[&<>"']/g, (key) => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
@@ -63,19 +67,39 @@ function step(number, title, text, status, extra = "") {
 function showAvailability(count) {
   const label = $("availability");
   label.parentElement.classList.toggle("empty", !count);
-  const text = count === undefined ? "Availability unavailable" :
+  const custom = definitions.get($("capability").value)?.input === "brief";
+  const text = count === undefined ? "Availability unavailable" : custom ?
+    (count === 0 ? "No registered specialists" : count + (count === 1 ? " registered specialist" : " registered specialists")) :
     count === 0 ? "No solvers available" : count + (count === 1 ? " solver available" : " solvers available");
   if (label.textContent !== text) label.textContent = text;
 }
 
 function updateTask() {
   const capability = $("capability").value;
+  const definition = definitions.get(capability);
+  if (!definition) return;
   $("invoice-input").hidden = capability !== invoiceTask;
   $("payment-scenario").hidden = capability !== invoiceTask;
   $("extract-input").hidden = capability !== extractTask;
   $("expression-input").hidden = capability !== expressionTask;
-  $("task-description").textContent = taskCopy[capability][0];
-  $("acceptance-rule").textContent = taskCopy[capability][1];
+  $("catalog-input").hidden = definition.input === "existing";
+  $("criteria-input").hidden = definition.acceptance !== "review";
+  $("task-description").textContent = definition.description;
+  $("acceptance-rule").textContent = definition.rule;
+  if (renderedTask !== capability) {
+    if (renderedTask) drafts.set(renderedTask, {
+      source: $("task-source").value, criteria: $("criteria").value,
+    });
+    const isBrief = definition.input === "brief";
+    $("source-label").textContent = isBrief ? "What should the specialist deliver?" : "Task inputs";
+    $("source-hint").textContent = isBrief ?
+      "Describe the outcome and constraints. The local custom worker bids on the exact brief and checklist it was given." :
+      "Edit the sample inputs in JSON. Use sample data when testing.";
+    const draft = drafts.get(capability);
+    $("task-source").value = draft?.source ?? (definition.sample ? JSON.stringify(definition.sample, null, 2) : "");
+    $("criteria").value = draft?.criteria ?? (definition.acceptance === "review" ? checklistDefaults.join("\n") : "");
+    renderedTask = capability;
+  }
   showAvailability(availabilityByTask[capability]);
 }
 
@@ -83,6 +107,20 @@ function workFromForm(terms) {
   const capability = terms.get("capability");
   if (capability === invoiceTask) return { capability, scenario: terms.get("scenario") };
   if (capability === extractTask) return { capability, document: terms.get("document") };
+  if (capability !== expressionTask) {
+    const definition = definitions.get(capability);
+    const source = String(terms.get("taskSource") ?? "").trim();
+    if (!source) throw new Error("Enter the task inputs or a brief.");
+    if (definition.input === "template") {
+      try { JSON.parse(source); } catch { throw new Error("Enter valid JSON for this task's inputs."); }
+    }
+    if (definition.acceptance !== "review") return { capability, source };
+    const checklist = String(terms.get("criteria") ?? "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    if (!checklist.length || checklist.length > 8 || checklist.some((line) => line.length > 80)) {
+      throw new Error("Add 1–8 acceptance criteria, up to 80 characters per line.");
+    }
+    return { capability, source, checklist };
+  }
   const brief = String(terms.get("brief")).trim();
   const lines = String(terms.get("cases")).trim().split(/\r?\n/);
   if (!brief || lines.length < 2 || lines.length > 12) throw new Error("Add a brief and 2–12 test cases.");
@@ -102,6 +140,12 @@ function workFromForm(terms) {
 $("capability").addEventListener("change", () => { setError(); updateTask(); });
 
 function showArtifact({ artifact, checks }) {
+  if (artifact.kind === "report") {
+    const reportRows = artifact.rows.map((row) => value(row.label, row.value)).join("");
+    const failedChecks = checks.filter((check) => !check.passed);
+    return '<dl class="work-output" aria-label="Delivered report">' + reportRows + '</dl>' +
+      (failedChecks.length ? '<p>Failed checks include ' + failedChecks.map(({ label }) => escape(label)).join(", ") + '.</p>' : "");
+  }
   if (artifact.kind === "fields") {
     const records = checks.map((check) => value(
       check.label.charAt(0).toUpperCase() + check.label.slice(1),
@@ -129,7 +173,7 @@ function render(job) {
   if (state.textContent !== label) $("announcement").textContent = label;
   state.textContent = label;
   state.className = "state " + tone;
-  $("activity-kind").textContent = taskCopy[job.capability][0];
+  $("activity-kind").textContent = definitions.get(job.capability)?.title ?? job.capability;
 
   const replies = job.responses === 1 ? "1 bid received" : job.responses + " bids received";
   const bids = job.bids.length ? '<div class="bid-list">' + job.bids.map((bid) => {
@@ -152,11 +196,15 @@ function render(job) {
   const weights = '<p class="ranking-note">Fee ' + job.weights.fee + '% · Speed ' + job.weights.speed + '% · Track record ' + job.weights.reliability + '%</p>';
   const isInvoice = job.capability === invoiceTask;
   const checks = job.evidence?.checks;
-  const verifyText = !job.evidence ? "The verifier checks the work against the signed acceptance rule." : isInvoice ?
+  const verifyText = job.buyerReview ? (job.settlement ?
+    (job.policyEvaluated === true ? "The buyer accepted the deliverable." : job.policyEvaluated === false ?
+      "The buyer declined the deliverable." : job.evidence ? "The review expired." : "No deliverable reached review.") :
+    "The buyer reviews the deliverable against the signed checklist.") :
+    !job.evidence ? "The verifier checks the work against the signed acceptance rule." : isInvoice ?
     amount(job.evidence.actual) + " observed · " + amount(job.invoice.expected) + " expected." :
     checks.filter((check) => check.passed).length + " of " + checks.length +
-    (job.capability === extractTask ? " fields matched the source." : " tests passed.");
-  const output = checks && job.settlement ? showArtifact(job.evidence) : "";
+    (job.capability === extractTask ? " fields matched the source." : job.capability === expressionTask ? " tests passed." : " checks passed.");
+  const output = checks && (job.settlement || job.status === "awaiting_review") ? showArtifact(job.evidence) : "";
   const settlementText = job.settlement ? (job.policyEvaluated === true ? "Circuit accepted the submitted result." :
     job.policyEvaluated === false ? "Circuit rejected the submitted result." : "Escrow returned the budget.") :
     "The circuit decision determines payout or refund.";
@@ -169,7 +217,7 @@ function render(job) {
   $("timeline").innerHTML =
     step(1, "Find available solvers", matchText, stepStatus(0), bids) +
     step(2, "Award the job", awardText, stepStatus(1), job.winner ? weights : "") +
-    step(3, "Verify the result", verifyText, stepStatus(2), output) +
+    step(3, job.buyerReview ? "Buyer review" : "Verify the result", verifyText, stepStatus(2), output) +
     step(4, "Settle escrow", settlementText, stepStatus(3));
 
   const outcome = $("outcome");
@@ -178,7 +226,7 @@ function render(job) {
   if (job.settlement) {
     outcome.className = "outcome" + (isPaid ? "" : " warning");
     const outcomeTitle = isPaid ? (isInvoice ? "Invoice matched" : "Work accepted") : job.status === "no_match" ? "No eligible bid" :
-      job.policyEvaluated === false ? (isInvoice ? "Payment amount differs" : "Acceptance rule failed") : "Escrow refunded";
+      job.policyEvaluated === false ? (isInvoice ? "Payment amount differs" : job.buyerReview ? "Work declined" : "Acceptance rule failed") : "Escrow refunded";
     const outcomeDescription = isPaid ? escape(job.winner.name) + " was paid. " + amount(job.settlement.refunded) + " returned to buyer." :
       "The full fee budget was returned to the buyer.";
     outcome.innerHTML = '<div><strong>' + outcomeTitle + '</strong><p>' + outcomeDescription +
@@ -212,11 +260,31 @@ function render(job) {
     rows.lastElementChild.dataset.receipt = key;
   }
 
-  const busy = ["matching", "awarded", "verifying", "interrupted"].includes(job.status);
+  const reviewPanel = $("review-panel");
+  reviewPanel.hidden = job.status !== "awaiting_review";
+  if (!reviewPanel.hidden) {
+    const context = reviewContext?.id === job.id ? reviewContext : undefined;
+    const deadline = new Date(job.deadline * 1000).toLocaleString([], {
+      day: "numeric", month: "short", hour: "numeric", minute: "2-digit", second: "2-digit",
+    });
+    $("review-deadline").textContent = "Review by " + deadline + ". Escrow refunds after the deadline.";
+    $("review-source").textContent = context?.source ?? "Signed inputs unavailable.";
+    $("review-checklist").innerHTML = (context?.checklist ?? job.checklist).map((item) => "<li>" + escape(item) + "</li>").join("");
+    const key = sessionStorage.getItem(reviewKeyName);
+    for (const button of reviewPanel.querySelectorAll("button")) button.disabled = reviewPending || !key || !context;
+    if (!key || !context) {
+      $("review-error").textContent = !key ? "Open the browser tab that submitted this job to review it." : "Loading the signed inputs…";
+      $("review-error").hidden = false;
+    } else if (!reviewPending) {
+      $("review-error").hidden = true;
+    }
+  }
+  const busy = activeStatuses.includes(job.status);
   fields.disabled = busy;
   submit.disabled = busy;
+  for (const button of $("category-list").querySelectorAll("button")) button.disabled = busy;
   submit.firstChild.textContent = job.status === "interrupted" ? "Escrow awaiting refund " :
-    busy ? "Intent submitted " : "Submit another intent ";
+    job.status === "awaiting_review" ? "Awaiting your review " : busy ? "Intent submitted " : "Submit another intent ";
 }
 
 async function poll(id) {
@@ -224,9 +292,24 @@ async function poll(id) {
   try {
     const job = await api("/api/intents/" + id);
     if (currentJob !== id) return;
+    if (job.buyerReview && !job.settlement && reviewContext?.id !== id) {
+      const key = sessionStorage.getItem(reviewKeyName);
+      if (key) {
+        const signed = await api("/api/intents/" + id + "/review", { headers: { "X-Review-Key": key } }).catch(() => undefined);
+        if (currentJob !== id) return;
+        if (signed) {
+          reviewContext = { id, ...signed };
+          lastRender = undefined;
+        }
+      }
+    }
     if (restoringJob) {
       $("capability").value = job.capability;
       updateTask();
+      if (reviewContext?.id === id) {
+        $("task-source").value = reviewContext.source;
+        $("criteria").value = reviewContext.checklist.join("\n");
+      }
       restoringJob = false;
     }
     if (reconnecting) {
@@ -234,13 +317,14 @@ async function poll(id) {
       setError();
     }
     render(job);
-    if (["matching", "awarded", "verifying", "interrupted"].includes(job.status)) {
-      pollTimer = setTimeout(() => void poll(id), job.status === "interrupted" ? 1500 : 300);
+    if (activeStatuses.includes(job.status)) {
+      pollTimer = setTimeout(() => void poll(id), ["interrupted", "awaiting_review"].includes(job.status) ? 1500 : 300);
     }
   } catch (error) {
     if (currentJob !== id) return;
     if (error.status === 404) {
       sessionStorage.removeItem("agent-intents.active-job");
+      sessionStorage.removeItem(reviewKeyName);
       currentJob = undefined;
       restoringJob = false;
       fields.disabled = false;
@@ -280,7 +364,7 @@ form.addEventListener("submit", async (event) => {
   submit.firstChild.textContent = "Funding escrow… ";
   setError();
   try {
-    const { id } = await api("/api/intents", {
+    const { id, reviewKey } = await api("/api/intents", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -289,6 +373,9 @@ form.addEventListener("submit", async (event) => {
     });
     currentJob = id;
     sessionStorage.setItem("agent-intents.active-job", id);
+    if (reviewKey) sessionStorage.setItem(reviewKeyName, reviewKey);
+    else sessionStorage.removeItem(reviewKeyName);
+    $("review-error").hidden = true;
     await poll(id);
     $("activity-title").focus();
   } catch (error) {
@@ -304,6 +391,37 @@ form.addEventListener("submit", async (event) => {
 document.addEventListener("click", async (event) => {
   const target = event.target.closest("button");
   if (!target) return;
+  if (target.dataset.category && !fields.disabled) {
+    $("capability").value = target.dataset.category;
+    setError();
+    updateTask();
+    $("capability").focus();
+  }
+  if (target.dataset.review && currentJob && !reviewPending) {
+    const reviewKey = sessionStorage.getItem(reviewKeyName);
+    if (!reviewKey) return;
+    const errorBox = $("review-error");
+    const buttons = $("review-panel").querySelectorAll("button");
+    reviewPending = true;
+    for (const button of buttons) button.disabled = true;
+    errorBox.hidden = true;
+    try {
+      const job = await api("/api/intents/" + currentJob + "/review", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ accept: target.dataset.review === "accept", reviewKey }),
+      });
+      sessionStorage.removeItem(reviewKeyName);
+      render(job);
+      $("activity-title").focus();
+    } catch (error) {
+      errorBox.textContent = error.message;
+      errorBox.hidden = false;
+      for (const button of buttons) button.disabled = false;
+    } finally {
+      reviewPending = false;
+    }
+  }
   if (target.dataset.copy) {
     const toast = $("toast");
     try {
@@ -331,6 +449,38 @@ document.addEventListener("click", async (event) => {
 try {
   const config = await api("/api/catalog");
   availabilityByTask = config.availability;
+  definitions = new Map(config.catalog.map((definition) => [definition.id, definition]));
+  checklistDefaults = config.defaultChecklist;
+  const choices = $("capability");
+  choices.replaceChildren();
+  for (const category of config.categories) {
+    const tasks = config.catalog.filter(({ category: id }) => id === category.id);
+    const group = document.createElement("optgroup");
+    group.label = category.label;
+    for (const task of tasks) group.append(new Option(
+      task.input === "brief" ? "Custom brief · " + category.label : task.title, task.id,
+    ));
+    choices.append(group);
+    const item = document.createElement("li");
+    const title = document.createElement("strong");
+    title.textContent = category.label;
+    const examples = document.createElement("span");
+    examples.textContent = category.examples;
+    const actions = document.createElement("div");
+    actions.className = "category-actions";
+    for (const task of tasks) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.dataset.category = task.id;
+      button.textContent = task.input === "brief" ? "Custom brief" : "Try sample";
+      button.setAttribute("aria-label", button.textContent + " for " + category.label);
+      actions.append(button);
+    }
+    item.append(title, examples, actions);
+    $("category-list").append(item);
+  }
+  $("category-count").textContent = config.categories.length + " categories";
+  choices.value = invoiceTask;
   $("document").value = config.samples[extractTask];
   $("brief").value = config.samples[expressionTask].brief;
   $("cases").value = config.samples[expressionTask].cases.map(({ input, expected }) => input + ", " + expected).join("\n");

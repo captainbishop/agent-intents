@@ -1,4 +1,6 @@
 import { setTimeout as wait } from "node:timers/promises";
+import { readFile } from "node:fs/promises";
+import { z } from "zod";
 import {
   createPublicClient, createWalletClient, decodeFunctionData, defineChain, getAddress, http,
   isAddressEqual, parseAbi, parseEventLogs, parseUnits,
@@ -7,11 +9,20 @@ import type { Address, Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { bidTypes, feedTypes, identifyPayment, leaseTypes, matchesOpenedReceipt, seconds, submitAbi, submittedEvent, transferEvent } from "../src/solver-protocol.ts";
 import type { SolverResult } from "../src/solver-protocol.ts";
-import { capabilitySchema, identifyArtifact, invoiceCapability, solveArtifact, workCommitment } from "../src/work.ts";
+import { capabilitySchema, identifyArtifact, invoiceCapability, requiredReview, solveArtifact, workCommitment } from "../src/work.ts";
 import type { Work } from "../src/work.ts";
+import { commissionWorkSchema, reportSchema } from "../src/catalog.ts";
 
 const [coordinator, name = "Independent Solver", fee = "2.75", eta = "25", strategy = "logs", advertised = invoiceCapability] = process.argv.slice(2);
 const capabilityList = [...new Set(advertised.split(","))].map((item) => capabilitySchema.parse(item));
+const suppliedFile = process.env.SOLVER_JOB_FILE;
+const supplied = suppliedFile ? z.object({ work: commissionWorkSchema, artifact: reportSchema }).strict()
+  .parse(JSON.parse(await readFile(suppliedFile, "utf8"))) : undefined;
+for (const capability of capabilityList) {
+  if (capability.startsWith("commission.") && capability !== supplied?.work.capability) {
+    throw new Error("Custom work requires a matching SOLVER_JOB_FILE.");
+  }
+}
 const etaSeconds = Number(eta);
 if (!coordinator || !/^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(coordinator)
   || !name.trim() || name.length > 60 || !/^\d{1,2}\.\d{2}$/.test(fee) || !Number(fee)
@@ -88,14 +99,21 @@ async function verifiedWork(job: QueueItem) {
   const previous = committedSpecs.get(job.id);
   if (previous) return previous === hash;
   const receipt = await client.getTransactionReceipt({ hash: job.funding });
-  if (!matchesOpenedReceipt(receipt, catalog.escrow, job.id, hash)) return false;
+  if (!matchesOpenedReceipt(receipt, catalog.escrow, job.id, hash, requiredReview(job.work))) return false;
   committedSpecs.set(job.id, hash);
   return true;
 }
 
+function deliverable(work: Work) {
+  if (supplied && supplied.work.capability === work.capability && workCommitment(supplied.work) === workCommitment(work)) {
+    return supplied.artifact;
+  }
+  return solveArtifact(work);
+}
+
 async function quote(job: QueueItem) {
   if (bids.has(job.id) || quotedFee > BigInt(job.maxFee) || seconds() + etaSeconds + 1 >= job.deadline) return;
-  if (job.work.capability !== invoiceCapability && !solveArtifact(job.work)) return;
+  if (job.work.capability !== invoiceCapability && !deliverable(job.work)) return;
   if (!await verifiedWork(job)) return;
   const offer = { intentId: job.id, solver, fee: quotedFee, etaSeconds, validUntil: BigInt(job.deadline) };
   const signature = await signer.signTypedData({ domain, types: bidTypes, primaryType: "Bid", message: offer });
@@ -141,7 +159,7 @@ async function deliver(job: QueueItem) {
   let record = submissions.get(job.id);
   if (!record) {
     if (!await verifiedWork(job)) return;
-    const artifact = job.work.capability === invoiceCapability ? undefined : solveArtifact(job.work);
+    const artifact = job.work.capability === invoiceCapability ? undefined : deliverable(job.work);
     const evidence = job.work.capability === invoiceCapability ? await discoverPayment(job) : artifact ? { artifact } : undefined;
     if (!evidence) return;
     const resultId = "artifact" in evidence ? identifyArtifact(job.id, evidence.artifact) :

@@ -14,6 +14,7 @@ import { createExchange } from "./exchange.ts";
 import { feedProofSchema, leaseSchema, offerSchema, resultSchema } from "./solver-protocol.ts";
 import { selectionModes } from "./selection.ts";
 import { extractCapability, expressionCapability, invoice, invoiceCapability, sampleWork, scenarioSchema, validWork, workRequestSchema } from "./work.ts";
+import { catalog, categoryList, defaultChecklist, demoCapabilities } from "./catalog.ts";
 
 const requestSchema = z.object({
   scenario: scenarioSchema.optional(),
@@ -43,7 +44,7 @@ async function readJson(request: IncomingMessage): Promise<unknown> {
   for await (const chunk of request) {
     const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string);
     size += bytes.length;
-    if (size > 8192) throw new Error("Request is too large.");
+    if (size > 49152) throw new Error("Request is too large.");
     chunks.push(bytes);
   }
   return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
@@ -89,6 +90,7 @@ export async function startApplication({ port = 4176, bidWindowMs = 3000, xlayer
           processorSource: chain.processorSource, publication: chain.publication,
           capability: invoiceCapability, rpcUrl: chain.rpcUrl, token: chain.token, forkBlock: chain.forkBlock?.toString(),
           samples: sampleWork, availability: exchange.availability,
+          categories: categoryList, catalog, defaultChecklist,
         });
       }
       if (method === "POST" && path === "/api/solvers") {
@@ -110,7 +112,10 @@ export async function startApplication({ port = 4176, bidWindowMs = 3000, xlayer
         const body = await readJson(request).catch(() => undefined);
         const input = requestSchema.safeParse(body);
         if (!input.success) {
-          return json(response, 400, { error: "Choose a supported task, enter a budget from $0.01 to $99.99, and allow 1–120 minutes." });
+          const first = input.error.issues[0];
+          return json(response, 400, { error: first?.path[0] === "work" ?
+            "Check the task inputs and include a checklist when buyer review is required." :
+            "Choose a supported task, enter a budget from $0.01 to $99.99, and allow 1–120 minutes." });
         }
         const { scenario, work: requested, maxFee, minutes, selection } = input.data;
         const work = requested ?? (scenario ? { capability: invoiceCapability, scenario } as const : undefined);
@@ -118,15 +123,19 @@ export async function startApplication({ port = 4176, bidWindowMs = 3000, xlayer
         if (!validWork(work)) {
           return json(response, 400, { error: "Use exactly one nonempty Project, Release, and Owner line." });
         }
-        const id = await exchange.create(work, maxFee, minutes, selection);
-        return json(response, 202, { id });
+        return json(response, 202, await exchange.create(work, maxFee, minutes, selection));
       }
-      const match = /^\/api\/intents\/(0x[\da-f]{64})(?:\/(refund|bids|results))?$/.exec(path);
+      const match = /^\/api\/intents\/(0x[\da-f]{64})(?:\/(refund|review|bids|results))?$/.exec(path);
       if (match) {
         const id = match[1] as Hex;
         if (method === "GET" && !match[2]) {
           const job = exchange.get(id);
           if (job) return json(response, 200, job);
+        }
+        if (method === "GET" && match[2] === "review") {
+          const key = request.headers["x-review-key"];
+          const context = typeof key === "string" ? exchange.reviewContext(id, key) : undefined;
+          return context ? json(response, 200, context) : json(response, 403, { error: "This review belongs to the buyer." });
         }
         if (method === "POST" && match[2] === "bids") {
           const offer = offerSchema.safeParse(await readJson(request).catch(() => undefined));
@@ -143,6 +152,15 @@ export async function startApplication({ port = 4176, bidWindowMs = 3000, xlayer
         if (method === "POST" && match[2] === "refund") {
           if (await exchange.refund(id)) return json(response, 200, exchange.get(id));
           return json(response, 409, { error: "This job is not ready for a timeout refund." });
+        }
+        if (method === "POST" && match[2] === "review") {
+          const review = z.object({ accept: z.boolean(), reviewKey: z.string().regex(/^[\da-f]{64}$/) }).strict()
+            .safeParse(await readJson(request).catch(() => undefined));
+          if (!review.success) return json(response, 400, { error: "Provide the review decision and access key." });
+          const recorded = await exchange.review(id, review.data.accept, review.data.reviewKey);
+          if (recorded === "recorded") return json(response, 200, exchange.get(id));
+          return recorded === "unauthorized" ? json(response, 403, { error: "This review belongs to the buyer." }) :
+            json(response, 409, { error: "This job is not awaiting review." });
         }
       }
       return json(response, 404, { error: "Page or job unavailable." });
@@ -172,9 +190,9 @@ export async function startApplication({ port = 4176, bidWindowMs = 3000, xlayer
   }
   if (autoSolvers) {
     const profiles = [
-      ["Ledger Scout", "2.40", "40", "logs", [invoiceCapability, extractCapability].join(",")],
-      ["Receipt Atlas", "3.10", "6", "receipts", [invoiceCapability, expressionCapability].join(",")],
-      ["Chain Indexer", "1.60", "100", "transactions", [invoiceCapability, extractCapability, expressionCapability].join(",")],
+      ["Ledger Scout", "2.40", "40", "logs", [invoiceCapability, extractCapability, ...demoCapabilities.slice(0, 5)].join(",")],
+      ["Receipt Atlas", "3.10", "6", "receipts", [invoiceCapability, expressionCapability, ...demoCapabilities.slice(5)].join(",")],
+      ["Chain Indexer", "1.60", "100", "transactions", [invoiceCapability, extractCapability, expressionCapability, ...demoCapabilities].join(",")],
     ];
     const solverEnvironment: NodeJS.ProcessEnv = {};
     for (const key of ["SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG"]) {
@@ -191,7 +209,8 @@ export async function startApplication({ port = 4176, bidWindowMs = 3000, xlayer
     }
     const ready = () => {
       const counts = exchange.availability;
-      return counts[invoiceCapability] >= 3 && counts[extractCapability] >= 2 && counts[expressionCapability] >= 2;
+      return counts[invoiceCapability] >= 3 && counts[extractCapability] >= 2 && counts[expressionCapability] >= 2
+        && demoCapabilities.every((capability) => counts[capability] >= 2);
     };
     const readyBy = Date.now() + (xlayerFork ? 45000 : 12000);
     while (!ready() && !failures.length && Date.now() < readyBy) await wait(100);

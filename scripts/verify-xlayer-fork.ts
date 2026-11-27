@@ -18,22 +18,38 @@ try {
     { label: "Tested expression", request: { work: {
       capability: expressionCapability, ...sampleWork[expressionCapability],
     } }, status: "paid", bids: 2, paid: undefined },
+    { label: "Reviewed communication", request: { work: {
+      capability: "communication.draft",
+      source: JSON.stringify({ audience: "Test group", topic: "The release is ready.", nextStep: "Try the new workflow." }),
+      checklist: ["Summarize the rollout and include a next step."],
+    } }, status: "paid", bids: 2, paid: undefined, review: true },
   ];
-  for (const { label, request, status, bids, paid } of cases) {
+  for (const { label, request, status, bids, paid, review } of cases) {
     const posted = await fetch(app.url + "/api/intents", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ ...request, maxFee: "5.00", minutes: 3, selection: "balanced" }),
     });
     assert.equal(posted.status, 202, label);
-    const { id } = await posted.json();
+    const { id, reviewKey } = await posted.json();
+    let reviewed = false;
     for (let attempt = 0; ; attempt++) {
       const job = await fetch(app.url + "/api/intents/" + id).then((response) => response.json());
       if (job.status === "interrupted") assert.fail("An X Layer fork job was interrupted: " + id);
+      if (review && !reviewed && job.status === "awaiting_review") {
+        assert.equal(job.settlement, undefined);
+        const decision = await fetch(app.url + "/api/intents/" + id + "/review", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ accept: true, reviewKey }),
+        });
+        assert.equal(decision.status, 200);
+        reviewed = true;
+      }
       if (job.settlement) {
         assert.equal(job.status, status, label);
         assert.equal(job.bids.length, bids, label);
         assert.equal(job.policyEvaluated, status === "paid", label);
+        if (review) assert.ok(reviewed, label);
         assert.equal(job.settlement.paid, paid ?? job.winner.fee, label);
         if (status === "refunded") assert.equal(job.settlement.refunded, "5.00", label);
         console.log(label + " " + status + " via X Layer processor · " + job.settlement.gasUsed + " gas · " + job.settlement.transaction);

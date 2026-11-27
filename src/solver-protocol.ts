@@ -43,13 +43,14 @@ export const bidTypes = {
 export const transferEvent = parseAbi(["event Transfer(address indexed from, address indexed to, uint256 value)"])[0];
 export const submitAbi = parseAbi(["function submit(bytes32 id, bytes32 resultId)"]);
 export const submittedEvent = parseAbi(["event ResultSubmitted(bytes32 indexed id, bytes32 indexed resultId)"])[0];
-const openedEvent = parseAbi(["event IntentOpened(bytes32 indexed id, address indexed principal, uint256 maxFee, uint8 selectionMode, bytes32 specHash)"])[0];
+const openedEvent = parseAbi(["event IntentOpened(bytes32 indexed id, address indexed principal, uint256 maxFee, uint8 selectionMode, bytes32 specHash, bool buyerReview)"])[0];
 export const seconds = () => Math.floor(Date.now() / 1000);
 
-export function matchesOpenedReceipt(receipt: TransactionReceipt | undefined, escrow: Address, id: Hex, specHash: Hex) {
+export function matchesOpenedReceipt(receipt: TransactionReceipt | undefined, escrow: Address, id: Hex, specHash: Hex, buyerReview: boolean) {
   return receipt?.status === "success" && parseEventLogs({
     abi: [openedEvent], eventName: "IntentOpened", logs: receipt.logs,
-  }).some((log) => isAddressEqual(log.address, escrow) && log.args.id === id && log.args.specHash === specHash);
+  }).some((log) => isAddressEqual(log.address, escrow) && log.args.id === id
+    && log.args.specHash === specHash && log.args.buyerReview === buyerReview);
 }
 
 export function identifyPayment(transactionHash: Hex, logIndex: number) {

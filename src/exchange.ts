@@ -1,4 +1,5 @@
 import { setTimeout as wait } from "node:timers/promises";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { BaseError, ContractFunctionRevertedError, getAddress, hashTypedData, isAddressEqual, keccak256, parseEventLogs, stringToHex, verifyTypedData } from "viem";
 import type { Address, Hex, LocalAccount } from "viem";
 import { RevertedTransaction, escrowAbi, evidenceTypes, intentTypes } from "./chain.ts";
@@ -7,13 +8,13 @@ import { bidTypes, feedTypes, identifyPayment, leaseTypes, matchesOpenedReceipt,
 import type { SolverLease, SolverOffer, SolverResult } from "./solver-protocol.ts";
 import { rankOffers, selectionModes, weights } from "./selection.ts";
 import type { Selection, TrackRecord } from "./selection.ts";
-import { capabilities, checkArtifact, identifyArtifact, invoice, invoiceCapability, targetValue, workCommitment } from "./work.ts";
+import { capabilities, checkArtifact, identifyArtifact, invoice, invoiceCapability, requiredReview, targetValue, workCommitment } from "./work.ts";
 import type { Artifact, Capability, Work, WorkCheck, WorkRequest } from "./work.ts";
 const baseUnitsPerCent = 10000n;
 const dollars = (amount: bigint) => (amount / 1000000n).toString() + "." + (amount % 1000000n / baseUnitsPerCent).toString().padStart(2, "0");
 
 type Chain = Awaited<ReturnType<typeof startChain>>;
-type JobStatus = "matching" | "awarded" | "verifying" | "paid" | "refunded" | "no_match" | "interrupted";
+type JobStatus = "matching" | "awarded" | "verifying" | "awaiting_review" | "paid" | "refunded" | "no_match" | "interrupted";
 type Activity = { kind: JobStatus; time: number };
 type Offer = {
   name: string;
@@ -34,6 +35,7 @@ type Job = {
   id: Hex;
   work: Work;
   specHash: Hex;
+  reviewKey?: Buffer;
   status: JobStatus;
   selection: Selection;
   openedAt: number;
@@ -185,10 +187,17 @@ export function createExchange(chain: Chain, bidWindowMs: number) {
     const getReceipt = (hash: Hex) => chain.publicClient.getTransactionReceipt({ hash }).catch(() => undefined);
     const [submission, fundingReceipt] = await Promise.all([getReceipt(result.submission), getReceipt(job.funding)]);
     if (submission?.status !== "success" || !isAddressEqual(submission.from, solver)
-      || !matchesOpenedReceipt(fundingReceipt, chain.escrow, job.id, workCommitment(job.work))) return false;
+      || !matchesOpenedReceipt(fundingReceipt, chain.escrow, job.id, workCommitment(job.work), requiredReview(job.work))) return false;
     const event = parseEventLogs({ abi: escrowAbi, eventName: "ResultSubmitted", logs: submission.logs })
       .find((log) => isAddressEqual(log.address, chain.escrow) && log.args.id === job.id && log.args.resultId === resultId);
     if (!event) return false;
+
+    if (job.reviewKey) {
+      if (!("artifact" in result) || result.artifact.kind !== "report") return false;
+      job.evidence = { ...result, resultId, checks: [] };
+      update(job, "awaiting_review");
+      return true;
+    }
 
     let actualValue: number;
     if ("artifact" in result) {
@@ -204,12 +213,42 @@ export function createExchange(chain: Chain, bidWindowMs: number) {
     }
     update(job, "verifying");
     await wait(300);
-    const signature = await chain.verifier.signTypedData({
+    await settle(job, resultId, actualValue, chain.verifier);
+    return true;
+  }
+
+  async function settle(job: Job, resultId: Hex, actualValue: number, reviewer: LocalAccount) {
+    const signature = await reviewer.signTypedData({
       domain: chain.domain, types: evidenceTypes, primaryType: "Evidence", message: { intentId: job.id, resultId, actualValue },
     });
-    const paid = await closeJob(job, "settle", chain.verifier, [job.id, actualValue, signature]);
+    const paid = await closeJob(job, "settle", reviewer, [job.id, actualValue, signature]);
     update(job, paid ? "paid" : "refunded");
-    return true;
+  }
+
+  function canReview(job: Job | undefined, receiptKey: string): job is Job {
+    return Boolean(job?.reviewKey && /^[\da-f]{64}$/.test(receiptKey) &&
+      timingSafeEqual(job.reviewKey, Buffer.from(receiptKey, "hex")));
+  }
+
+  function reviewContext(id: Hex, receiptKey: string) {
+    const job = jobs.get(id);
+    if (!canReview(job, receiptKey) || !("source" in job.work)) return;
+    return { source: job.work.source, checklist: job.work.checklist };
+  }
+
+  async function review(id: Hex, decision: boolean, receiptKey: string) {
+    const job = jobs.get(id);
+    if (!canReview(job, receiptKey)) return "unauthorized";
+    if (job.status !== "awaiting_review" || job.verification || job.refundPromise || !job.evidence ||
+      job.deadline <= seconds()) return "conflict";
+    const resultId = job.evidence.resultId;
+    job.verification = settle(job, resultId, Number(decision), chain.buyer).then(() => true);
+    try {
+      await job.verification;
+      return "recorded";
+    } finally {
+      job.verification = undefined;
+    }
   }
 
   async function result(id: Hex, submission: SolverResult) {
@@ -218,11 +257,11 @@ export function createExchange(chain: Chain, bidWindowMs: number) {
     const resultId = "artifact" in submission ? identifyArtifact(id, submission.artifact) :
       identifyPayment(submission.transaction, submission.logIndex);
     const matches = () => job.evidence?.submission === submission.submission && job.evidence.resultId === resultId;
-    if (job.settlement) return matches();
+    if (job.settlement || job.status === "awaiting_review") return matches();
     if (job.deadline <= seconds()) return false;
     if (job.verification) {
       await job.verification;
-      return Boolean(job.settlement && matches());
+      return Boolean((job.settlement || job.evidence && job.reviewKey) && matches());
     }
     if (job.status !== "awarded" && job.status !== "interrupted") return false;
     job.verification = verifyResult(job, submission, resultId, job.winner.solver).catch((error: unknown) => {
@@ -279,12 +318,13 @@ export function createExchange(chain: Chain, bidWindowMs: number) {
       const work: Work = request.capability === invoiceCapability ?
         { ...request, recipient: getAddress("0x" + keccak256(stringToHex("invoice-recipient:" + nonce)).slice(-40)) } : request;
       const specHash = workCommitment(work);
+      const buyerReview = requiredReview(work);
       const deadline = seconds() + minutes * 60;
       const budget = BigInt(maxFee.replace(".", "")) * baseUnitsPerCent;
       const intent = {
         principal: chain.buyer.address, specHash,
         expectedValue: targetValue(work), maxFee: budget, deadline: BigInt(deadline),
-        selectionMode: selectionModes.indexOf(selection), nonce, policyHash: chain.policyHash,
+        selectionMode: selectionModes.indexOf(selection), buyerReview, nonce, policyHash: chain.policyHash,
       };
       const typed = { domain: chain.domain, types: intentTypes, primaryType: "Intent", message: intent } as const;
       const id = hashTypedData(typed);
@@ -293,7 +333,8 @@ export function createExchange(chain: Chain, bidWindowMs: number) {
       const fundingReceipt = await chain.write(chain.coordinator, chain.escrow, escrowAbi, "open", [intent, signature]);
       const openedAt = Date.now();
       const job: Job = {
-        id, work, specHash, status: "matching", selection, openedAt, deadline, startBlock: fundingReceipt.blockNumber,
+        id, work, specHash, reviewKey: buyerReview ? randomBytes(32) : undefined,
+        status: "matching", selection, openedAt, deadline, startBlock: fundingReceipt.blockNumber,
         budget, funding: fundingReceipt.transactionHash, acceptingBids: false,
         activities: [{ kind: "matching", time: openedAt }], bids: new Map(),
       };
@@ -309,7 +350,7 @@ export function createExchange(chain: Chain, bidWindowMs: number) {
         job.acceptingBids = true;
         await award(job);
       })().catch((error: unknown) => handleFailure(job, error));
-      return id;
+      return { id, reviewKey: job.reviewKey?.toString("hex") };
     });
     acceptanceQueue = accepted.then(() => {}, () => {});
     return accepted;
@@ -326,6 +367,7 @@ export function createExchange(chain: Chain, bidWindowMs: number) {
       bids: job.status === "matching" ? [] : (job.ranking ?? []).map(showBid),
       winner: job.winner && showBid(job.winner), award: job.award, funding: job.funding,
       policyEvaluated: job.policyEvaluated, evidence: job.evidence, settlement: job.settlement,
+      buyerReview: Boolean(job.reviewKey), checklist: "source" in job.work ? job.work.checklist : undefined,
     };
   }
 
@@ -348,7 +390,7 @@ export function createExchange(chain: Chain, bidWindowMs: number) {
   }
 
   return {
-    create, get, refund, register, feed, bid, result,
+    create, get, refund, review, reviewContext, register, feed, bid, result,
     get eligible() { return Array.from(registry.keys()).filter((solver) => capabilities.some((capability) => available(solver, capability))).length; },
     get availability() {
       return Object.fromEntries(capabilities.map((capability) => [

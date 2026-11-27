@@ -1,11 +1,13 @@
 import { encodeAbiParameters, keccak256, stringToHex } from "viem";
 import type { Address, Hex } from "viem";
 import { z } from "zod";
+import { checkReport, commissionWorkSchema, expectedReport, extraCapabilities, needsReview, reportSchema,
+  solveReport, templateWorkSchema } from "./catalog.ts";
 
 export const invoiceCapability = "invoice.reconcile";
 export const extractCapability = "data.extract.json";
 export const expressionCapability = "code.implement.expression";
-export const capabilities = [invoiceCapability, extractCapability, expressionCapability] as const;
+export const capabilities = [invoiceCapability, extractCapability, expressionCapability, ...extraCapabilities] as const;
 export const capabilitySchema = z.enum(capabilities);
 export type Capability = typeof capabilities[number];
 
@@ -21,9 +23,10 @@ const instructions = z.array(z.discriminatedUnion("op", [
   z.object({ op: z.literal("constant"), value: boundedInteger }).strict(),
   z.object({ op: z.enum(["input", "add", "multiply", "subtract", "absolute"]) }).strict(),
 ])).min(1).max(24);
-export const artifactSchema = z.discriminatedUnion("kind", [
+export const artifactSchema = z.union([
   z.object({ kind: z.literal("fields"), fields }).strict(),
   z.object({ kind: z.literal("program"), instructions }).strict(),
+  reportSchema,
 ]);
 
 export type Artifact = z.infer<typeof artifactSchema>;
@@ -34,7 +37,8 @@ type Program = z.infer<typeof instructions>;
 type Fields = z.infer<typeof fields>;
 
 export const scenarioSchema = z.enum(["matched", "short"]);
-export const workRequestSchema = z.discriminatedUnion("capability", [
+export const workRequestSchema = z.union([
+  z.discriminatedUnion("capability", [
   z.object({ capability: z.literal(invoiceCapability), scenario: scenarioSchema }).strict(),
   z.object({ capability: z.literal(extractCapability), document: z.string().min(1).max(1500).refine(validText) }).strict(),
   z.object({
@@ -42,6 +46,9 @@ export const workRequestSchema = z.discriminatedUnion("capability", [
     cases: z.array(z.object({ input: boundedInteger, expected: boundedInteger }).strict()).min(2).max(12)
       .refine((cases) => new Set(cases.map(({ input }) => input)).size === cases.length, "Use a different input for each test."),
   }).strict(),
+  ]),
+  templateWorkSchema,
+  commissionWorkSchema,
 ]);
 export type WorkRequest = z.infer<typeof workRequestSchema>;
 type InvoiceRequest = Extract<WorkRequest, { capability: typeof invoiceCapability }>;
@@ -75,6 +82,10 @@ export function validWork(request: WorkRequest) {
   return request.capability !== extractCapability || fields.safeParse(sourceFields(request.document)).success;
 }
 
+export function requiredReview(work: Work) {
+  return "source" in work && needsReview(work);
+}
+
 function evaluate(program: Program, input: number): number | undefined {
   const stack: number[] = [];
   for (const instruction of program) {
@@ -96,6 +107,12 @@ function evaluate(program: Program, input: number): number | undefined {
 export function targetValue(work: Work) {
   if (work.capability === invoiceCapability) return invoice.expectedCents;
   if (work.capability === extractCapability) return 0b111;
+  if ("source" in work) {
+    if (needsReview(work)) return 1;
+    const expected = expectedReport(work);
+    if (!expected) throw new Error("The template inputs are invalid.");
+    return expected.length + 1;
+  }
   return work.cases.length;
 }
 
@@ -110,6 +127,12 @@ export function workCommitment(work: Work): Hex {
   if (work.capability === extractCapability) {
     return keccak256(encodeAbiParameters([{ type: "bytes32" }, { type: "string" }], [capability, work.document]));
   }
+  if ("source" in work) {
+    return keccak256(encodeAbiParameters(
+      [{ type: "bytes32" }, { type: "string" }, { type: "string[]" }],
+      [capability, work.source, work.checklist ?? []],
+    ));
+  }
   return keccak256(encodeAbiParameters(
     [{ type: "bytes32" }, { type: "string" }, { type: "int32[]" }, { type: "int32[]" }],
     [capability, work.brief, work.cases.map(({ input }) => input), work.cases.map(({ expected }) => expected)],
@@ -121,6 +144,9 @@ export function identifyArtifact(intentId: Hex, artifact: Artifact): Hex {
   const content = artifact.kind === "fields" ? encodeAbiParameters(
     [{ type: "string" }, { type: "string" }, { type: "string" }],
     [artifact.fields.project, artifact.fields.release, artifact.fields.owner],
+  ) : artifact.kind === "report" ? encodeAbiParameters(
+    [{ type: "string[]" }, { type: "string[]" }],
+    [artifact.rows.map(({ label }) => label), artifact.rows.map(({ value }) => value)],
   ) : encodeAbiParameters(
     [{ type: "uint8[]" }, { type: "int32[]" }],
     [artifact.instructions.map(({ op }) => opCodes[op]),
@@ -131,6 +157,7 @@ export function identifyArtifact(intentId: Hex, artifact: Artifact): Hex {
 }
 
 export function checkArtifact(work: Work, artifact: Artifact) {
+  if ("source" in work && artifact.kind === "report") return checkReport(work, artifact);
   if (work.capability === extractCapability && artifact.kind === "fields") {
     const reference = sourceFields(work.document);
     const checks = fieldNames.map((name) => ({ label: name, passed: reference[name] === artifact.fields[name] }));
@@ -171,6 +198,7 @@ function solveExpression(work: ExpressionWork): Program | undefined {
 }
 
 export function solveArtifact(work: Work): Artifact | undefined {
+  if ("source" in work) return solveReport(work);
   if (work.capability === extractCapability) {
     const parsed = fields.safeParse(sourceFields(work.document));
     if (parsed.success) return { kind: "fields", fields: parsed.data };

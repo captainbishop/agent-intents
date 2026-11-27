@@ -72,6 +72,22 @@ fieldset { border: 0; padding: 0; margin: 0; min-inline-size: 0; }
 .work-output { margin: 8px 0 2px; color: var(--muted); }
 .work-output summary { cursor: pointer; padding: 6px 0; font-size: 12px; font-weight: 650; }
 .work-output pre { margin: 3px 0 0; padding: 9px; border-radius: 7px; background: #f5f3fc; font: 11px/1.5 var(--mono); overflow-wrap: anywhere; white-space: pre-wrap; }
+.work-output dd { white-space: pre-wrap; overflow-wrap: anywhere; }
+.review-criteria { margin-top: 10px; }
+.review-criteria .input-hint { font-weight: 400; margin-top: 5px; }
+.review-panel { margin-top: 18px; padding: 14px; background: #f6f4fd; border: 1px solid #e7e2f5; border-radius: 10px; }
+.review-panel h3 { font-size: 14px; margin: 0; }
+.review-panel ul { padding-left: 18px; color: var(--muted); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
+.review-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.review-actions button { width: auto; min-height: 44px; }
+.category-list { list-style: none; display: grid; grid-template-columns: repeat(auto-fit,minmax(205px,1fr)); margin: 0; padding: 0 14px 14px; gap: 8px; }
+.category-list li { padding: 10px; background: #fff; border: 1px solid var(--line); border-radius: 7px; color: var(--ink); }
+.category-list button { font-size: 11px; min-height: 44px; padding: 0 7px; text-align: left; background: #f9f8fd; border: 1px solid var(--line); border-radius: 6px; color: var(--ink); }
+.category-list button:hover:not(:disabled) { border-color: #ad9ef1; }
+.category-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.category-list strong, .category-list span { display: block; }
+.category-list strong { font-size: 12px; }
+.category-list span { font-size: 11px; line-height: 1.4; color: var(--muted); margin-top: 2px; }
 .result-table { width: 100%; border-collapse: collapse; text-align: left; color: var(--ink); font-size: 11px; }
 .result-table th, .result-table td { padding: 5px 6px; border-bottom: 1px solid var(--line); }
 .result-table td:last-child { font-weight: 650; }

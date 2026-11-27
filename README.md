@@ -8,7 +8,7 @@ Agent Intents finds a capable solver for a signed job, ranks offers within the b
 | Extract document fields | JSON with Project, Release, and Owner | All three fields match the source |
 | Implement tested logic | A bounded integer expression | Every buyer-supplied case returns the expected value |
 
-Each capability defines its input, deliverable, and verifier. All three use the same signed intent, auction, submission commitment, and TapeOut payout path. The code verifier interprets a bounded set of arithmetic instructions and tests the submitted expression against the exact signed cases.
+The catalog covers **12 work categories**, with one runnable example and a custom brief in each. The examples above share the same signed intent, auction, submission commitment, and TapeOut payout path with research, communications, creative, coordination, operations, support, monitoring, learning, and decision-support jobs. [Browse the use-case map and acceptance rules](docs/capabilities.md).
 
 ## Run the demo
 
@@ -25,7 +25,9 @@ Open [the workspace](http://127.0.0.1:4176). The app starts a fresh local Anvil 
 - **Short payment** with a $5.00 max fee. The $117.50 transfer fails the $125.00 invoice rule. The buyer receives the whole $5.00 back.
 - **No eligible bid** with a $1.00 max fee. Matching closes and the buyer receives the whole $1.00 back.
 
-Change **What should the agent do?** to run either of the other jobs. Edit the sample document or expression tests to run your own bounded example. The workspace shows the available specialists, the extracted fields, and the expected and observed output for each expression test. The buyer's tests determine acceptance. The sample expression solvers fit constant and linear formulas and scaled absolute values or squares, so other formulas may need a specialist to bid.
+Change **What should the agent do?** or open **Browse work categories** to try another outcome. For a quick comparison, run the meeting-slot template and the storyboard template. The slot settles after a deterministic check. The storyboard waits for the buyer to approve or decline the deliverable against the signed checklist.
+
+The sample expression solvers fit constant and linear formulas and scaled absolute values or squares. The buyer's signed test cases determine acceptance.
 
 Expand **Transaction receipts** to copy the funding, award, payment, and settlement references. Copy the processor address, circuit ID, and netlist hash from **Contract and circuit details**.
 
@@ -58,6 +60,29 @@ npm run solver -- http://127.0.0.1:4176 "Independent Specialist" 1.75 15 logs "d
 
 The solver CLI targets the local coordinator and local chain. For restart recovery on a single run, set `SOLVER_PRIVATE_KEY` in your terminal environment to reuse the same disposable test account. Keep the value in local configuration.
 
+For a custom brief, run an independent solver with `SOLVER_JOB_FILE` pointing to a local JSON file matching the exact capability, brief, and checklist. Keep the file out of the repository. The solver bids only on matching work and submits the report below.
+
+```json
+{
+  "work": {
+    "capability": "commission.research",
+    "source": "Summarize the supplied survey evidence.",
+    "checklist": ["State the leading result and its sample size."]
+  },
+  "artifact": {
+    "kind": "report",
+    "rows": [
+      { "label": "Summary", "value": "Thirty of forty participants selected option B." }
+    ]
+  }
+}
+```
+
+```powershell
+$env:SOLVER_JOB_FILE = 'C:/path/outside/repo/research-job.json'
+npm run solver -- http://127.0.0.1:4176 "Research Specialist" 2.10 12 logs commission.research
+```
+
 ## Run against TapeOut on an X Layer fork
 
 ```powershell
@@ -70,7 +95,7 @@ The fork loads TapeOut processor code and state from X Layer, publishes the shar
 npm run test:xlayer
 ```
 
-The fork test starts its own local instance. It exercises all three job types through the deployed TapeOut processor code and checks the short-payment refund. It prints the source block, processor, acceptance netlist hash, fork-only circuit ID, settlement hashes, and gas consumed.
+The fork test starts its own local instance. It exercises payment, extraction, expression, and buyer-reviewed communication through deployed TapeOut processor code, plus the short-payment refund. It prints the source block, processor, acceptance netlist hash, fork-only circuit ID, settlement hashes, and gas consumed.
 
 ## Check the build
 
@@ -84,7 +109,7 @@ The integration tests start Anvil and exercise matching, signed bidding, payout,
 
 ## TapeOut on X Layer
 
-The escrow's payout decision uses a 224-gate TapeOut circuit that compares the signed expected value with the verifier's attested value inside the settlement transaction. Invoice reconciliation uses cents. Extraction uses a three-bit field-check mask. Code tasks use the number of tests passed. The escrow pins the processor, circuit ID, and netlist hash. The principal's signature also binds the full work specification hash. The verifier checks that the artifact or payment reference matches the winning solver's onchain submission before attesting.
+The escrow's payout decision uses a 224-gate TapeOut circuit that compares the signed expected value with an attested value inside the settlement transaction. The principal's signature binds the specification and acceptance mode. Deterministic work uses the verifier's signature. Reviewed work uses the principal's signature on the decision for that result. The coordinator currently holds the disposable demo buyer key and grants browser review access when a job is created. The escrow pins the processor, circuit ID, and netlist hash.
 
 For a read-only compatibility check against an existing TapeOut circuit on X Layer, run `npm run verify:tapeout -- --reference`. This compares eight packed input vectors with the public processor. Export the shared acceptance netlist for publication with a funded TapeOut account.
 

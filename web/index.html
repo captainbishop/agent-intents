@@ -76,6 +76,18 @@
               </label>
               <p class="input-hint" id="cases-hint">Use 2–12 distinct inputs, one input and expected result per line, separated by a comma. Sample solvers can fit linear, squared, and absolute-value formulas. The tests determine acceptance.</p>
             </div>
+            <div class="task-fields" id="catalog-input" hidden>
+              <label class="task-control">
+                <span id="source-label">Task inputs</span>
+                <textarea id="task-source" name="taskSource" rows="6" maxlength="5500" aria-describedby="source-hint"></textarea>
+              </label>
+              <p class="input-hint" id="source-hint"></p>
+              <label class="task-control review-criteria" id="criteria-input" hidden>
+                <span>Acceptance checklist</span>
+                <textarea id="criteria" name="criteria" rows="3" maxlength="648" aria-describedby="criteria-hint"></textarea>
+                <span class="input-hint" id="criteria-hint">Use one criterion per line. Escrow refunds if you have not decided by the job deadline.</span>
+              </label>
+            </div>
             <div class="terms">
               <label>
                 <span>Max fee</span>
@@ -130,12 +142,30 @@
           <li><span class="step-icon">3</span><div><strong>Verify the result</strong><p>The verifier checks the work against the signed acceptance rule.</p></div></li>
           <li><span class="step-icon">4</span><div><strong>Settle escrow</strong><p>The circuit decision determines payout or refund.</p></div></li>
         </ol>
+        <section class="review-panel" id="review-panel" aria-labelledby="review-title" hidden>
+          <h3 id="review-title">Review the deliverable</h3>
+          <p class="input-hint" id="review-deadline"></p>
+          <details class="work-output" open>
+            <summary>Signed task inputs</summary>
+            <pre id="review-source"></pre>
+          </details>
+          <ul id="review-checklist"></ul>
+          <div class="review-actions">
+            <button type="button" class="primary" data-review="accept">Approve and pay</button>
+            <button type="button" class="secondary" data-review="decline">Decline and refund</button>
+          </div>
+          <p id="review-error" class="form-error" role="alert" hidden></p>
+        </section>
         <div id="receipt-actions" hidden>
           <details><summary>Transaction receipts</summary><dl id="receipt-data"></dl></details>
         </div>
       </section>
     </div>
 
+    <details class="network" id="categories">
+      <summary><span>Browse work categories</span><span id="category-count"></span></summary>
+      <ul class="category-list" id="category-list"></ul>
+    </details>
     <details class="network" id="network">
       <summary><span>Contract and circuit details</span><span id="network-chain">Local chain · TAP-02</span></summary>
       <dl id="network-data"></dl>

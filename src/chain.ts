@@ -21,7 +21,7 @@ const tokenAbi = parseAbi([
 ]);
 
 export const escrowAbi = parseAbi([
-  "struct Intent { address principal; bytes32 specHash; uint32 expectedValue; uint256 maxFee; uint64 deadline; uint8 selectionMode; uint256 nonce; bytes32 policyHash; }",
+  "struct Intent { address principal; bytes32 specHash; uint32 expectedValue; uint256 maxFee; uint64 deadline; uint8 selectionMode; bool buyerReview; uint256 nonce; bytes32 policyHash; }",
   "struct Bid { bytes32 intentId; address solver; uint256 fee; uint32 etaSeconds; uint64 validUntil; }",
   "function open(Intent intent, bytes signature) returns (bytes32)",
   "function award(Bid bid, bytes signature)",
@@ -39,7 +39,8 @@ export const intentTypes = {
     { name: "principal", type: "address" },
     { name: "specHash", type: "bytes32" }, { name: "expectedValue", type: "uint32" },
     { name: "maxFee", type: "uint256" }, { name: "deadline", type: "uint64" },
-    { name: "selectionMode", type: "uint8" }, { name: "nonce", type: "uint256" }, { name: "policyHash", type: "bytes32" },
+    { name: "selectionMode", type: "uint8" }, { name: "buyerReview", type: "bool" },
+    { name: "nonce", type: "uint256" }, { name: "policyHash", type: "bytes32" },
   ],
 } as const;
 export const evidenceTypes = {
