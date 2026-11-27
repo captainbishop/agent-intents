@@ -1,16 +1,17 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createServer } from "node:http";
 import { test } from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { createPublicClient, createWalletClient, defineChain, http } from "viem";
-import { startApplication } from "../src/server.ts";
+import { startTestApplication } from "../src/server.ts";
 import { bidTypes, leaseTypes, seconds, submitAbi } from "../src/solver-protocol.ts";
 import { extractCapability, identifyArtifact } from "../src/work.ts";
 
 test("a fresh solver joins using its own signature and only a live lease counts", async () => {
-  const app = await startApplication({ port: 0, autoSolvers: false });
+  const app = await startTestApplication({ port: 0, autoSolvers: false });
   try {
     const getCatalog = () => fetch(app.url + "/api/catalog").then((response) => response.json());
     const { escrow, chainId, eligible } = await getCatalog();
@@ -48,11 +49,29 @@ test("a fresh solver joins using its own signature and only a live lease counts"
   }
 });
 
-test("a solver launched outside the coordinator can find, win, and complete the job", async () => {
-  const app = await startApplication({ port: 0, bidWindowMs: 900, autoSolvers: false });
+test("an independent solver calls its external executor after it wins and returns that work", async () => {
+  const app = await startTestApplication({ port: 0, bidWindowMs: 900, autoSolvers: false });
+  const received: { id: string; path: string | undefined; idempotencyKey: string | string[] | undefined;
+    work: { capability: string; document: string } }[] = [];
+  const executor = createServer(async (request, response) => {
+    let body = "";
+    for await (const chunk of request) body += chunk;
+    const { id, work } = JSON.parse(body);
+    received.push({ id, path: request.url, idempotencyKey: request.headers["idempotency-key"], work });
+    const input = Object.fromEntries(String(work.document).split("\n").map((line) => line.split(": ")));
+    response.writeHead(200, { "Content-Type": "application/json" });
+    response.end(JSON.stringify({ kind: "fields", fields: { project: input.Project, release: input.Release, owner: input.Owner } }));
+  });
+  await new Promise<void>((resolve) => executor.listen(0, "127.0.0.1", resolve));
+  const addr = executor.address();
+  assert.ok(addr && typeof addr !== "string");
   const worker = spawn(process.execPath, [
-    fileURLToPath(new URL("../scripts/solver.ts", import.meta.url)), app.url, "Independent Worker", "1.75", "15", "receipts",
-  ], { windowsHide: true, stdio: "ignore", env: { ...process.env, SOLVER_PRIVATE_KEY: "" } });
+    fileURLToPath(new URL("../scripts/solver.ts", import.meta.url)), app.url, "Independent Worker", "1.75", "15", "logs", extractCapability,
+    "--integration-executor",
+  ], { windowsHide: true, stdio: "ignore", env: {
+    ...process.env, SOLVER_PRIVATE_KEY: "", SOLVER_JOB_FILE: "", SOLVER_EXECUTOR_TOKEN: "",
+    SOLVER_EXECUTOR_URL: "http://127.0.0.1:" + addr.port + "/run",
+  } });
   try {
     async function until<T>(read: () => Promise<T>, done: (state: T) => boolean) {
       for (let attempt = 0; attempt < 100; attempt++) {
@@ -65,12 +84,14 @@ test("a solver launched outside the coordinator can find, win, and complete the 
     }
     const getCatalog = () => fetch(app.url + "/api/catalog").then((response) => response.json());
     await until(getCatalog, (catalog) => catalog.eligible === 1);
+    const work = { capability: extractCapability, document: "Project: Atlas\nRelease: 6.2\nOwner: Tola" };
     const response = await fetch(app.url + "/api/intents", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ scenario: "matched", maxFee: "5.00", minutes: 3 }),
+      body: JSON.stringify({ work, maxFee: "5.00", minutes: 3 }),
     });
     assert.equal(response.status, 202);
     const { id } = await response.json();
+    assert.deepEqual(received, []);
     const result = await until(
       () => fetch(app.url + "/api/intents/" + id).then((response) => response.json()),
       (job) => Boolean(job.settlement),
@@ -78,14 +99,17 @@ test("a solver launched outside the coordinator can find, win, and complete the 
     assert.equal(result.status, "paid");
     assert.equal(result.winner.name, "Independent Worker");
     assert.equal(result.settlement.paid, "1.75");
+    assert.deepEqual(received, [{ id, path: "/run", idempotencyKey: id, work }]);
+    assert.deepEqual(result.evidence.artifact, { kind: "fields", fields: { project: "Atlas", release: "6.2", owner: "Tola" } });
   } finally {
     worker.kill();
     await app.close();
+    await new Promise<void>((resolve) => executor.close(() => resolve()));
   }
 });
 
 test("artifact evidence stays bound to the onchain commitment and wrong work refunds", async () => {
-  const app = await startApplication({ port: 0, bidWindowMs: 1500, autoSolvers: false });
+  const app = await startTestApplication({ port: 0, bidWindowMs: 1500, autoSolvers: false });
   try {
     const get = (path: string) => fetch(app.url + path).then((response) => response.json());
     const post = (path: string, body: unknown) => fetch(app.url + path, {

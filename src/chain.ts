@@ -13,7 +13,7 @@ import { installForkPolicy } from "./tapeout-fork.ts";
 export { bidTypes } from "./solver-protocol.ts";
 
 export const projectRoot = dirname(dirname(fileURLToPath(import.meta.url)));
-const tokenAbi = parseAbi([
+export const tokenAbi = parseAbi([
   "function approve(address spender, uint256 amount) returns (bool)",
   "function transfer(address to, uint256 amount) returns (bool)",
   "function balanceOf(address owner) view returns (uint256)",
@@ -29,6 +29,8 @@ export const escrowAbi = parseAbi([
   "function settle(bytes32 id, uint32 actualValue, bytes signature)",
   "function refund(bytes32 id)",
   "function policyHash() view returns (bytes32)",
+  "event IntentOpened(bytes32 indexed id, address indexed principal, uint256 maxFee, uint8 selectionMode, bytes32 specHash, bool buyerReview)",
+  "event SolverAwarded(bytes32 indexed id, address indexed solver, uint256 fee)",
   "event ResultSubmitted(bytes32 indexed id, bytes32 indexed resultId)",
   "event JobClosed(bytes32 indexed id, uint256 paid, uint256 refunded)",
   "event PolicyEvaluated(bytes32 indexed id, uint256 indexed circuitId, uint32 actualValue, bool accepted)",

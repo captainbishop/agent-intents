@@ -28,7 +28,7 @@
             <ul class="job-list" id="job-list" aria-label="Previously submitted jobs" hidden></ul>
           </div>
         </details>
-        <span class="environment"><span class="signal" aria-hidden="true"></span><span id="environment-label">Local demo</span></span>
+        <span class="environment"><span class="signal" aria-hidden="true"></span><span id="environment-label">Connecting</span></span>
       </div>
     </div>
   </header>
@@ -45,12 +45,20 @@
           <textarea id="request" name="request" rows="5" required maxlength="5500" placeholder="Extract the project, release, and owner into JSON…" aria-describedby="request-hint"></textarea>
           <p id="request-error" class="form-error" role="alert" hidden></p>
           <div class="composer-actions">
-            <p id="request-hint">Use sample data in this demo.</p>
+            <p id="request-hint">Review what will be shared before delegating.</p>
             <button type="submit" class="primary" id="interpret" disabled>Review request <span aria-hidden="true">→</span></button>
           </div>
         </form>
       </div>
-      <section class="sample-panel" aria-labelledby="sample-heading">
+      <section class="sample-panel" id="pool-panel" aria-labelledby="pool-heading">
+        <h2 id="pool-heading">Agent pool</h2>
+        <div class="sample-result">
+          <span>Approved agents connected</span>
+          <strong id="pool-count">Checking…</strong>
+        </div>
+        <p class="pool-note">Agents publish which tasks they can take. We compare eligible offers and share your inputs with the selected agent.</p>
+      </section>
+      <section class="sample-panel" id="sample-panel" aria-labelledby="sample-heading" hidden>
         <h2 id="sample-heading">Run a sample job</h2>
         <button type="button" class="secondary sample-action" data-example="schedule" disabled>Review sample request <span aria-hidden="true">→</span></button>
         <p id="sample-error" class="form-error" role="alert" hidden></p>
@@ -70,7 +78,7 @@
           </div>
         </div>
       </section>
-      <section class="examples" aria-labelledby="example-heading">
+      <section class="examples" id="sample-examples" aria-labelledby="example-heading" hidden>
         <h2 id="example-heading">More sample jobs</h2>
         <div class="example-list">
           <button class="secondary" type="button" data-example="extract" disabled>Extract document fields</button>
@@ -108,7 +116,7 @@
             <div class="terms">
               <label>
                 <span>Max fee</span>
-                <span class="money-input"><span aria-hidden="true">$</span><input id="max-fee" name="maxFee" type="text" value="5.00" inputmode="decimal" maxlength="5" required><span class="unit">dUSD</span></span>
+                <span class="money-input"><input id="max-fee" name="maxFee" type="text" value="5.00" inputmode="decimal" maxlength="5" required><span class="unit" id="fee-unit"></span></span>
               </label>
               <label>
                 <span>Time limit</span>
@@ -132,7 +140,7 @@
               <textarea id="criteria" name="criteria" rows="2" maxlength="648" aria-describedby="criteria-hint"></textarea>
               <span class="input-hint" id="criteria-hint">Use one criterion per line. Escrow refunds if the review deadline passes.</span>
             </label>
-            <p class="input-hint funding-note" id="funding-note">We hold your max fee in escrow using test funds. Eligible agents can see the task inputs.</p>
+            <p class="input-hint funding-note" id="funding-note">Delegating locks the maximum fee from the operator wallet. Only the selected agent receives the task inputs.</p>
             <button class="primary" id="submit" type="submit" aria-describedby="funding-note">Delegate task <span aria-hidden="true">→</span></button>
           </fieldset>
           <p id="form-error" class="form-error" role="alert" hidden></p>

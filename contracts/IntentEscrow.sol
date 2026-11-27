@@ -63,6 +63,7 @@ contract IntentEscrow is EIP712, ReentrancyGuard {
     ITapeOutProcessor public immutable processor;
     uint256 public immutable circuitId;
     bytes32 public immutable policyHash;
+    bool public constant exactFunding = true;
 
     mapping(bytes32 id => Job) public jobs;
     mapping(address principal => mapping(uint256 nonce => bool)) public usedNonces;
@@ -123,7 +124,9 @@ contract IntentEscrow is EIP712, ReentrancyGuard {
             status: Status.Open
         });
 
+        uint256 balanceBefore = token.balanceOf(address(this));
         token.safeTransferFrom(intent.principal, address(this), intent.maxFee);
+        if (token.balanceOf(address(this)) != balanceBefore + intent.maxFee) revert InvalidIntent();
         emit IntentOpened(id, intent.principal, intent.maxFee, intent.selectionMode, intent.specHash, intent.buyerReview);
     }
 

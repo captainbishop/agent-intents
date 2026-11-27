@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { setTimeout as wait } from "node:timers/promises";
-import { startApplication } from "../src/server.ts";
+import { startTestApplication } from "../src/server.ts";
 import { expressionCapability, extractCapability, sampleWork } from "../src/work.ts";
 
-const app = await startApplication({ port: 0, bidWindowMs: 1100, xlayerFork: true });
+const app = await startTestApplication({ port: 0, bidWindowMs: 1100, xlayerFork: true });
 try {
   const catalog = await fetch(app.url + "/api/catalog").then((response) => response.json());
   assert.equal(catalog.processorSource, "xlayer-fork");

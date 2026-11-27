@@ -116,6 +116,7 @@ h1 { margin: 0; font: 720 clamp(39px, 5.3vw, 76px)/1 var(--display); letter-spac
   letter-spacing: -.055em; font-variant-numeric: tabular-nums;
 }
 .sample-result p { font-size: 13px; color: #c0cbb9; }
+.pool-note { margin: 16px 0 0; color: #ced6c8; font-size: 14px; line-height: 1.55; }
 .next-step, .activity-card { margin-top: clamp(28px, 5vh, 54px); }
 #clarification, .activity-card { max-width: 860px; margin-inline: auto; }
 .confirmation-grid { display: grid; grid-template-columns: minmax(0, 1.06fr) minmax(0, .94fr); gap: 24px; align-items: start; }

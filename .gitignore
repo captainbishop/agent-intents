@@ -8,8 +8,11 @@ artifacts/
 *.tsbuildinfo
 *.log
 session.bin
+live-state.bin
 session.lock
 session-*.tmp
+*.sqlite*
+*.har
 
 # Private configuration and key material
 .env

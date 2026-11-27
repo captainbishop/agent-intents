@@ -1,4 +1,5 @@
 import { createServer } from "node:http";
+import { timingSafeEqual } from "node:crypto";
 import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -10,13 +11,15 @@ import { z } from "zod";
 import type { Hex } from "viem";
 import { getAddress } from "viem";
 import { projectRoot, startChain } from "./chain.ts";
-import { createExchange } from "./exchange.ts";
+import { createExchange, DuplicateRequest, NoAvailableSolver } from "./exchange.ts";
 import { feedProofSchema, leaseSchema, offerSchema, resultSchema } from "./solver-protocol.ts";
 import { selectionModes } from "./selection.ts";
 import { extractCapability, expressionCapability, invoice, invoiceCapability, sampleWork, scenarioSchema, validWork, workRequestSchema } from "./work.ts";
 import { catalog, categoryList, defaultChecklist, demoCapabilities } from "./catalog.ts";
 import { openSession } from "./session.ts";
 import { interpretIntent, routeRequestSchema } from "./routing.ts";
+import { connectLiveChain, loadLiveConfiguration } from "./live-chain.ts";
+import { openLiveState } from "./live-state.ts";
 
 const requestSchema = z.object({
   scenario: scenarioSchema.optional(),
@@ -24,6 +27,7 @@ const requestSchema = z.object({
   maxFee: z.string().regex(/^(?:0|[1-9][0-9]?)\.[0-9]{2}$/).refine((value) => value !== "0.00"),
   minutes: z.number().int().min(1).max(120),
   selection: z.enum(selectionModes).default("balanced"),
+  requestId: z.uuidv4().optional(),
 }).strict();
 
 const assets = {
@@ -61,24 +65,32 @@ function stopWorker(child: ChildProcess) {
   });
 }
 
-export async function startApplication({ port = 4176, bidWindowMs = 3000, xlayerFork = false, autoSolvers = true, sessionDir }: {
-  port?: number; bidWindowMs?: number; xlayerFork?: boolean; autoSolvers?: boolean; sessionDir?: string;
-} = {}) {
+type TestSettings = { port?: number; bidWindowMs?: number; xlayerFork?: boolean; autoSolvers?: boolean; sessionDir?: string };
+export const startTestApplication = (settings: TestSettings = {}) => startApplication({ ...settings, testFixtures: true });
+
+export async function startApplication({ port = 4176, bidWindowMs, xlayerFork = false, autoSolvers = true, sessionDir, testFixtures = false }:
+  TestSettings & { testFixtures?: boolean } = {}) {
+  if (!testFixtures && (xlayerFork || sessionDir)) throw new Error("The fork and test session options require integration fixtures.");
   if (xlayerFork && sessionDir) throw new Error("An offline session cannot be combined with the X Layer fork demo.");
+  const live = testFixtures ? undefined : await loadLiveConfiguration();
   const html = await readFile(join(projectRoot, "web", "index.html"));
   const css = await readFile(join(projectRoot, "web", "styles.css"));
   const js = await readFile(join(projectRoot, "web", "app.js"));
   const assetBody = { "index.html": html, "styles.css": css, "app.js": js };
   const session = sessionDir ? openSession(sessionDir) : undefined;
-  const chain = await startChain({ xlayerFork, snapshot: session?.checkpoint?.chain }).catch((error: unknown) => {
+  const chain = await (live ? connectLiveChain(live.config) : startChain({ xlayerFork, snapshot: session?.checkpoint?.chain })).catch((error: unknown) => {
     session?.close();
     throw error;
   });
+  const state = live && openLiveState(live.config.AGENT_INTENTS_STATE_DIR, chain.escrow + ":" + chain.buyer.address + ":" + chain.policyHash);
+  const access = live ? Buffer.from("Basic " + Buffer.from("operator:" + live.config.WORKSPACE_ACCESS_TOKEN).toString("base64")) : undefined;
   let exchange: ReturnType<typeof createExchange>;
   try {
-    exchange = createExchange(chain, bidWindowMs, session?.checkpoint?.exchange);
+    exchange = createExchange(chain, bidWindowMs ?? (live ? 15000 : 3000), state?.exchange ?? session?.checkpoint?.exchange,
+      live && state ? { save: state.save, allowlist: live.allowlist } : undefined);
   } catch (error) {
     chain.stop();
+    state?.close();
     session?.close();
     throw error;
   }
@@ -92,7 +104,7 @@ export async function startApplication({ port = 4176, bidWindowMs = 3000, xlayer
     response.setHeader("Content-Security-Policy",
       "default-src 'self'; frame-ancestors 'none'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com");
     if (!/^(?:127\.0\.0\.1|localhost)(?::\d{1,5})?$/.test(host)) {
-      return json(response, 403, { error: "Open this demo from the loopback address." });
+      return json(response, 403, { error: "Open this workspace from the loopback address." });
     }
     const origin = request.headers.origin;
     if (origin && origin !== "http://" + host) {
@@ -100,6 +112,15 @@ export async function startApplication({ port = 4176, bidWindowMs = 3000, xlayer
     }
     const path = (request.url ?? "/").split("?", 1)[0];
     const method = request.method;
+    const workerRoute = (method === "GET" && (path === "/api/catalog" || /^\/api\/solvers\/0x[\da-f]{40}\/jobs$/i.test(path))) ||
+      (method === "POST" && (path === "/api/solvers" || /^\/api\/intents\/0x[\da-f]{64}\/(?:bids|results)$/.test(path)));
+    if (access && !workerRoute) {
+      const presented = Buffer.from(request.headers.authorization ?? "");
+      if (presented.length !== access.length || !timingSafeEqual(access, presented)) {
+        response.setHeader("WWW-Authenticate", 'Basic realm="Agent Intents workspace", charset="UTF-8"');
+        return json(response, 401, { error: "Sign in to the workspace as the operator." });
+      }
+    }
     const asset = assets[path as keyof typeof assets];
     if (method === "GET" && asset) {
       response.writeHead(200, { "Content-Type": asset[1] });
@@ -110,18 +131,22 @@ export async function startApplication({ port = 4176, bidWindowMs = 3000, xlayer
     try {
       if (method === "GET" && path === "/api/catalog") {
         return json(response, 200, {
-          invoice, eligible: exchange.eligible, chainId: chain.domain.chainId, escrow: chain.escrow,
+          testFixtures, tokenSymbol: "tokenSymbol" in chain ? chain.tokenSymbol : "dUSD",
+          eligible: exchange.eligible, chainId: chain.domain.chainId, escrow: chain.escrow,
           processor: chain.processor, circuitId: chain.circuitId.toString(), gates: chain.policy.gates, netlistHash: chain.policy.hash,
-          processorSource: chain.processorSource, publication: chain.publication,
-          capability: invoiceCapability, rpcUrl: chain.rpcUrl, token: chain.token, forkBlock: chain.forkBlock?.toString(),
-          samples: sampleWork, availability: exchange.availability,
-          categories: categoryList, catalog, defaultChecklist, savesOnShutdown: Boolean(session), sessionId: session?.id,
+          processorSource: chain.processorSource, token: chain.token,
+          ...("rpcUrl" in chain ? { rpcUrl: chain.rpcUrl, publication: chain.publication, forkBlock: chain.forkBlock?.toString() } : {}),
+          ...(testFixtures ? { invoice, capability: invoiceCapability, samples: sampleWork, defaultChecklist, savesOnShutdown: Boolean(session) } : {}),
+          availability: exchange.availability,
+          categories: categoryList, catalog: testFixtures ? catalog : catalog.filter(({ id }) => id !== invoiceCapability),
+          sessionId: live ? chain.escrow + "." + chain.buyer.address : session?.id,
         });
       }
+      if (method === "GET" && path === "/api/jobs" && live) return json(response, 200, exchange.list());
       if (method === "POST" && path === "/api/route") {
         const input = routeRequestSchema.safeParse(await readJson(request).catch(() => undefined));
         if (!input.success) return json(response, 400, { error: "Enter a request of up to 5,500 characters." });
-        return json(response, 200, interpretIntent(input.data, exchange.availability));
+        return json(response, 200, interpretIntent(input.data, exchange.availability, testFixtures));
       }
       if (method === "POST" && path === "/api/solvers") {
         const registration = leaseSchema.safeParse(await readJson(request).catch(() => undefined));
@@ -147,13 +172,16 @@ export async function startApplication({ port = 4176, bidWindowMs = 3000, xlayer
             "Check the task inputs and include a checklist when buyer review is required." :
             "Choose a supported task, enter a budget from $0.01 to $99.99, and allow 1–120 minutes." });
         }
-        const { scenario, work: requested, maxFee, minutes, selection } = input.data;
+        const { scenario, work: requested, maxFee, minutes, selection, requestId } = input.data;
         const work = requested ?? (scenario ? { capability: invoiceCapability, scenario } as const : undefined);
         if (!work || (scenario && requested)) return json(response, 400, { error: "Provide one task specification." });
+        if (live && (!requestId || work.capability === invoiceCapability)) {
+          return json(response, 400, { error: "Submit a live request with a request ID and supported work." });
+        }
         if (!validWork(work)) {
           return json(response, 400, { error: "Use exactly one nonempty Project, Release, and Owner line." });
         }
-        return json(response, 202, await exchange.create(work, maxFee, minutes, selection));
+        return json(response, 202, await exchange.create(work, maxFee, minutes, selection, requestId));
       }
       const match = /^\/api\/intents\/(0x[\da-f]{64})(?:\/(refund|review|bids|results))?$/.exec(path);
       if (match) {
@@ -164,7 +192,7 @@ export async function startApplication({ port = 4176, bidWindowMs = 3000, xlayer
         }
         if (method === "GET" && match[2] === "review") {
           const key = request.headers["x-review-key"];
-          const context = typeof key === "string" ? exchange.reviewContext(id, key) : undefined;
+          const context = exchange.reviewContext(id, typeof key === "string" ? key : "");
           return context ? json(response, 200, context) : json(response, 403, { error: "This review belongs to the buyer." });
         }
         if (method === "POST" && match[2] === "bids") {
@@ -184,10 +212,10 @@ export async function startApplication({ port = 4176, bidWindowMs = 3000, xlayer
           return json(response, 409, { error: "This job is not ready for a timeout refund." });
         }
         if (method === "POST" && match[2] === "review") {
-          const review = z.object({ accept: z.boolean(), reviewKey: z.string().regex(/^[\da-f]{64}$/) }).strict()
+          const review = z.object({ accept: z.boolean(), reviewKey: z.string().regex(/^[\da-f]{64}$/).optional() }).strict()
             .safeParse(await readJson(request).catch(() => undefined));
           if (!review.success) return json(response, 400, { error: "Provide the review decision and access key." });
-          const recorded = await exchange.review(id, review.data.accept, review.data.reviewKey);
+          const recorded = await exchange.review(id, review.data.accept, review.data.reviewKey ?? "");
           if (recorded === "recorded") return json(response, 200, exchange.get(id));
           return recorded === "unauthorized" ? json(response, 403, { error: "This review belongs to the buyer." }) :
             json(response, 409, { error: "This job is not awaiting review." });
@@ -195,8 +223,11 @@ export async function startApplication({ port = 4176, bidWindowMs = 3000, xlayer
       }
       return json(response, 404, { error: "Page or job unavailable." });
     } catch (error) {
-      console.error(error);
-      return json(response, 500, { error: "The local demo could not complete this request." });
+      if (error instanceof NoAvailableSolver) return json(response, 409, { error: "No approved agent is connected for this task. No fee was locked." });
+      if (error instanceof DuplicateRequest) return json(response, 409, { error: "This confirmation was already used with different terms. Review the request again." });
+      if (!live) console.error(error);
+      else console.error("Live workspace request failed.");
+      return json(response, 500, { error: "The workspace could not complete this request." });
     }
   });
 
@@ -207,7 +238,9 @@ export async function startApplication({ port = 4176, bidWindowMs = 3000, xlayer
     });
   } catch (error) {
     chain.stop();
+    await exchange.stop();
     session?.close();
+    state?.close();
     throw error;
   }
   const address = server.address();
@@ -221,15 +254,16 @@ export async function startApplication({ port = 4176, bidWindowMs = 3000, xlayer
         await Promise.all(demoSolvers.map(stopWorker));
         await closed;
         await exchange.stop();
-        if (save && session) session.save(await chain.snapshot(), exchange.snapshot());
+        if (save && session && "snapshot" in chain) session.save(await chain.snapshot(), exchange.snapshot());
       } finally {
         chain.stop();
         session?.close();
+        state?.close();
       }
     })();
     return closing;
   }
-  if (autoSolvers) {
+  if (testFixtures && autoSolvers) {
     const profiles = [
       ["Ledger Scout", "2.40", "40", "logs", [invoiceCapability, extractCapability, ...demoCapabilities.slice(0, 5)].join(",")],
       ["Receipt Atlas", "3.10", "6", "receipts", [invoiceCapability, expressionCapability, ...demoCapabilities.slice(5)].join(",")],
@@ -275,7 +309,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   }
   const app = await startApplication({
     port: Number(process.env.PORT ?? "4176"), xlayerFork: process.argv.includes("--xlayer-fork"),
-    autoSolvers: !process.argv.includes("--external-only"),
+    autoSolvers: !process.argv.includes("--external-only"), testFixtures: process.argv.includes("--integration-fixtures"),
     sessionDir: sessionDir && resolve(sessionDir),
   });
   console.log("Agent Intents is ready at " + app.url);

@@ -22,8 +22,12 @@ let posting = false;
 let definitions = new Map();
 let reviewPending = false;
 let reviewContext;
+let live = true;
+let tokenSymbol = "";
 
 const phases = {
+  funding: ["Confirming escrow", "active", -1],
+  funding_failed: ["Escrow not funded", "warning", -1],
   matching: ["Finding an agent", "active", 0],
   awarded: ["In progress", "active", 1],
   verifying: ["Verifying", "active", 2],
@@ -34,6 +38,8 @@ const phases = {
   interrupted: ["Interrupted", "warning", -1],
 };
 const progressCopy = {
+  funding: "Waiting for the funding transaction to confirm.",
+  funding_failed: "The funding transaction did not open escrow. You can review and submit a new request.",
   matching: "We’re comparing offers.",
   verifying: "Checking your acceptance rule.",
   awaiting_review: "Check the delivered work before releasing the fee.",
@@ -42,7 +48,7 @@ const priorities = { balanced: "Balanced", lowest_fee: "Favor lower fees", faste
 const invoiceTask = "invoice.reconcile";
 const extractTask = "data.extract.json";
 const expressionTask = "code.implement.expression";
-const activeStatuses = ["matching", "awarded", "verifying", "awaiting_review", "interrupted"];
+const activeStatuses = ["funding", "matching", "awarded", "verifying", "awaiting_review", "interrupted"];
 let jobStorage = sessionStorage;
 let storagePrefix = "agent-intents.";
 const activeJobKey = () => storagePrefix + "active-job";
@@ -59,7 +65,7 @@ const address = (label, hex) => '<div><dt>' + escape(label) + '</dt><dd class="r
   escape(abbreviate(hex)) + '</code><button type="button" class="address" data-copy="' + escape(hex) +
   '" aria-label="Copy ' + escape(label) + '">Copy</button></dd></div>';
 const value = (label, text) => '<div><dt>' + escape(label) + '</dt><dd>' + escape(text) + '</dd></div>';
-const amount = (number) => "$" + escape(number);
+const amount = (number) => escape(number) + " " + escape(tokenSymbol);
 const setError = (message, id = "form-error") => {
   $(id).hidden = !message;
   $(id).textContent = message ?? "";
@@ -144,6 +150,12 @@ async function refreshHistory() {
   if (refreshingHistory || !jobHistory.open || document.hidden) return;
   refreshingHistory = true;
   try {
+    if (live) {
+      const jobs = await api("/api/jobs");
+      for (const job of jobs) rememberJob(job);
+      renderHistory();
+      return;
+    }
     const jobs = knownJobs().filter((job) => job.id !== currentJob && activeStatuses.includes(job.status));
     for (let offset = 0; offset < jobs.length; offset += 8) {
       await Promise.all(jobs.slice(offset, offset + 8).map(async ({ id }) => {
@@ -160,6 +172,8 @@ async function refreshHistory() {
       }));
     }
     renderHistory();
+  } catch {
+    // Keep the last displayed job list while the workspace reconnects.
   } finally {
     refreshingHistory = false;
   }
@@ -318,7 +332,7 @@ async function prepareRequest(button, errorId, sample) {
       form.reset();
       priority.open = false;
     }
-    proposal = { ...route, sample: Boolean(sample) };
+    proposal = { ...route, sample: Boolean(sample), requestId: live ? crypto.randomUUID() : undefined };
     $("confirmation-back").textContent = sample ? "← Back to your request" : "← Edit request";
     $("plan-title").textContent = route.title;
     $("plan-request").textContent = route.work.capability.startsWith("commission.") ? outcome : outcome.split(/\r?\n/, 1)[0];
@@ -369,7 +383,7 @@ function renderProgress(job) {
   const verifying = job.status === "verifying";
   progress.lastElementChild.firstElementChild.textContent = buyerReview ? "Review the result" : "Settle the fee";
   progress.children[1].firstElementChild.textContent = verifying ? "Check the result" : "Get the result";
-  const stopped = ["interrupted", "refunded", "no_match"].includes(job.status);
+  const stopped = ["funding_failed", "interrupted", "refunded", "no_match"].includes(job.status);
   const delivered = job.evidence && !verifying;
   const current = delivered ? 2 : job.winner ? 1 : 0;
   const completed = [job.winner, delivered, job.settlement];
@@ -381,7 +395,7 @@ function renderProgress(job) {
     else item.removeAttribute("aria-current");
     item.lastElementChild.textContent = ", " + statusLabels[status];
   }
-  progress.hidden = false;
+  progress.hidden = job.funding === "0x";
 }
 
 function showArtifact({ artifact, checks }) {
@@ -469,7 +483,7 @@ function render(job) {
   const failureStep = job.award ? 2 : job.responses ? 1 : 0;
   const stepStatus = (index) => completed[index] ? "done" :
     stopped && index === failureStep ? "stopped" : stage === index ? "active" : "";
-  $("routing-details").hidden = false;
+  $("routing-details").hidden = job.funding === "0x";
   $("timeline").innerHTML =
     step(1, "Find eligible agents", matchText, stepStatus(0), bids) +
     step(2, "Select an agent", awardText, stepStatus(1), job.winner ? weights : "") +
@@ -496,7 +510,7 @@ function render(job) {
 
   const receipts = $("receipt-actions");
   const rows = $("receipt-data");
-  receipts.hidden = !job.funding;
+  receipts.hidden = !job.funding || job.funding === "0x";
   if (receiptsFor !== job.id) {
     rows.replaceChildren();
     receiptsFor = job.id;
@@ -527,9 +541,9 @@ function render(job) {
     $("review-source").textContent = context?.source ?? "Signed inputs unavailable.";
     $("review-checklist").innerHTML = (context?.checklist ?? job.checklist).map((item) => "<li>" + escape(item) + "</li>").join("");
     const key = savedReviewKey(job.id);
-    for (const button of reviewPanel.querySelectorAll("button")) button.disabled = reviewPending || !key || !context;
-    if (!key || !context) {
-      $("review-error").textContent = !key ?
+    for (const button of reviewPanel.querySelectorAll("button")) button.disabled = reviewPending || (!live && !key) || !context;
+    if ((!live && !key) || !context) {
+      $("review-error").textContent = !live && !key ?
         (jobStorage === localStorage ? "Review access needs the original browser profile and local URL." :
           "Open the browser tab that submitted this job to review it.") : "Loading the signed inputs…";
       $("review-error").hidden = false;
@@ -547,8 +561,9 @@ async function poll(id, version) {
     if (version !== viewVersion) return;
     if (job.buyerReview && !job.settlement && reviewContext?.id !== id) {
       const key = savedReviewKey(id);
-      if (key) {
-        const signed = await api("/api/intents/" + id + "/review", { headers: { "X-Review-Key": key } }).catch(() => undefined);
+      if (live || key) {
+        const signed = await api("/api/intents/" + id + "/review", key ? { headers: { "X-Review-Key": key } } : undefined)
+          .catch(() => undefined);
         if (version !== viewVersion) return;
         if (signed) {
           reviewContext = { id, ...signed };
@@ -571,7 +586,7 @@ async function poll(id, version) {
       jobStorage.removeItem(reviewKeyName(id));
       jobStorage.removeItem(historyPrefix() + id);
       clearJobView();
-      setError("This job is unavailable. The local chain may have been restarted.", "request-error");
+      setError("This job is unavailable in this workspace.", "request-error");
       requestInput.focus();
       return;
     }
@@ -597,7 +612,7 @@ form.addEventListener("submit", async (event) => {
   }
   const rawFee = String(terms.get("maxFee")).trim();
   if (!/^\d{1,2}(?:\.\d{1,2})?$/.test(rawFee) || Number(rawFee) === 0) {
-    setError("Enter a max fee from $0.01 to $99.99.");
+    setError("Enter a max fee from 0.01 to 99.99 " + tokenSymbol + ".");
     $("max-fee").focus();
     return;
   }
@@ -608,10 +623,10 @@ form.addEventListener("submit", async (event) => {
   setError();
   try {
     const { id, reviewKey } = await api("/api/intents", post({
-      work, maxFee, minutes: Number(terms.get("minutes")), selection: terms.get("selection"),
+      work, maxFee, minutes: Number(terms.get("minutes")), selection: terms.get("selection"), requestId: proposal.requestId,
     }));
     if (reviewKey) jobStorage.setItem(reviewKeyName(id), reviewKey);
-    rememberJob({ id, capability: work.capability, openedAt: Date.now(), status: "matching" });
+    rememberJob({ id, capability: work.capability, openedAt: Date.now(), status: live ? "funding" : "matching" });
     if (proposal.sample) proposal = undefined;
     else resetRequest();
     await openJob(id, true);
@@ -652,7 +667,7 @@ document.addEventListener("click", async (event) => {
   if (target.dataset.review && currentJob && !reviewPending) {
     const id = currentJob;
     const reviewKey = savedReviewKey(id);
-    if (!reviewKey) return;
+    if (!live && !reviewKey) return;
     const errorBox = $("review-error");
     const buttons = $("review-panel").querySelectorAll("button");
     reviewPending = true;
@@ -714,6 +729,22 @@ jobHistory.addEventListener("keydown", (event) => {
 
 try {
   const config = await api("/api/catalog");
+  live = !config.testFixtures;
+  tokenSymbol = config.tokenSymbol;
+  $("fee-unit").textContent = tokenSymbol;
+  $("pool-panel").hidden = !live;
+  $("sample-panel").hidden = live;
+  $("sample-examples").hidden = live;
+  if (!live) {
+    $("request-hint").textContent = "Use sample data for integration tests.";
+    $("funding-note").textContent = "This test run uses test funds. Eligible test workers can see the task inputs.";
+  } else {
+    $("pool-count").textContent = config.eligible;
+    setInterval(async () => {
+      try { $("pool-count").textContent = (await api("/api/catalog")).eligible; }
+      catch { $("pool-count").textContent = "Unavailable"; }
+    }, 5000);
+  }
   if (config.sessionId) {
     jobStorage = localStorage;
     storagePrefix += config.sessionId + ".";
@@ -724,10 +755,10 @@ try {
   ]));
   setInterval(() => void refreshHistory(), 2500);
   const onFork = config.processorSource === "xlayer-fork";
-  $("environment-label").textContent = onFork ? "X Layer fork" : "Local demo";
-  $("network-chain").textContent = onFork ? "X Layer fork · TapeOut" : "Chain " + config.chainId + " · TAP-02";
+  $("environment-label").textContent = live ? "X Layer" : onFork ? "X Layer fork test" : "Integration test";
+  $("network-chain").textContent = live || onFork ? "X Layer · TapeOut" : "Chain " + config.chainId + " · TAP-02";
   $("network-data").innerHTML = address("Escrow address", config.escrow) +
-    address(onFork ? "TapeOut processor" : "Local processor address", config.processor) +
+    address(live || onFork ? "TapeOut processor" : "Local processor address", config.processor) +
     (config.forkBlock ? value("X Layer source block", config.forkBlock) : "") +
     (config.publication ? address("Fork circuit publication", config.publication) : "") +
     value("Circuit", "#" + config.circuitId + " · " + config.gates + " NAND gates") +

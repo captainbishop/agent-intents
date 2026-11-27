@@ -110,11 +110,11 @@ const categoryCues: Record<Category, RegExp> = {
   analysis: /\b(compare|rank|evaluat(?:e|ion)|trade.off|recommend|assess)\b/i,
 };
 
-export function interpretIntent({ outcome, details }: z.output<typeof routeRequestSchema>, availability: Record<string, number>) {
+export function interpretIntent({ outcome, details }: z.output<typeof routeRequestSchema>, availability: Record<string, number>, testFixtures = false) {
   const [firstLine, ...bodyLines] = outcome.split(/\r?\n/);
   const goal = firstLine.trim().replace(/^(?:(?:please|can you|could you)\s+)+/i, "").replace(/[.!?]+$/, "");
   const body = bodyLines.join("\n").trim();
-  const samplePayment = !body && /^(?:check|reconcile|verify) the (?:(full|short|exact) )?sample payment$/i.exec(goal);
+  const samplePayment = testFixtures && !body && /^(?:check|reconcile|verify) the (?:(full|short|exact) )?sample payment$/i.exec(goal);
   const extract = /^(?:extract|pull) (?:the )?project,\s*release,?\s*and\s+(?:the )?owner(?: fields)?(?: from (?:the|this) (?:text|document))?(?: (?:into|as) JSON)?$/i.test(goal);
   const formula = /^(?:implement|write|build|create) (?:an?|the) (?:tested )?(?:formula|expression)(?: ((?:that|to) .{1,200}))?$/i.exec(goal);
   const [templateId, matchedTemplate] = Object.entries(templates).find(([, template]) => template.match.test(goal)) ?? [];

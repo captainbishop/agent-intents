@@ -6,11 +6,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as wait } from "node:timers/promises";
-import { startApplication } from "../src/server.ts";
+import { startTestApplication } from "../src/server.ts";
 
-let app: Awaited<ReturnType<typeof startApplication>>;
+let app: Awaited<ReturnType<typeof startTestApplication>>;
 const common = { maxFee: "5.00", minutes: 3 };
-before(async () => { app = await startApplication({ port: 0, bidWindowMs: 900 }); });
+before(async () => { app = await startTestApplication({ port: 0, bidWindowMs: 900 }); });
 after(async () => { await app?.close(); });
 
 const get = (path: string) => fetch(app.url + path).then((response) => response.json());

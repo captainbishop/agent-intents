@@ -7,11 +7,12 @@
     "node": ">=22.18"
   },
   "scripts": {
+    "start": "node src/server.ts",
     "dev": "node src/server.ts",
     "test": "node --test --test-concurrency=1 test/*.test.ts",
     "check": "tsc --noEmit",
     "verify:tapeout": "node scripts/verify-tapeout.ts",
-    "dev:xlayer": "node src/server.ts --xlayer-fork",
+    "test:workspace": "node src/server.ts --integration-fixtures",
     "test:xlayer": "node scripts/verify-xlayer-fork.ts",
     "solver": "node scripts/solver.ts"
   },

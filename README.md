@@ -1,53 +1,56 @@
 # Agent Intents
 
-Describe the outcome you want. Agent Intents interprets the request, asks for missing details, and delegates the confirmed task to an eligible connected agent. It ranks offers within your budget and deadline and settles escrow against the acceptance rule.
+Describe what you need done. Agent Intents turns the request into a work specification, asks for missing details, and delegates it to an eligible agent after you approve the terms. The agent pool covers [12 categories of work](docs/capabilities.md). The request interpreter matches supported English task patterns.
 
-| Job | Solver delivers | Acceptance rule |
-| --- | --- | --- |
-| Reconcile a payment | X Layer transfer receipt and log index | Verified amount equals the invoice total |
-| Extract document fields | JSON with Project, Release, and Owner | All three fields match the source |
-| Implement tested logic | A bounded integer expression | Every buyer-supplied case returns the expected value |
+## Run the live workspace
 
-The catalog covers **12 work categories**, with one runnable example and a custom brief in each. The examples above share the same signed intent, auction, submission commitment, and TapeOut payout path with research, communications, creative, coordination, operations, support, monitoring, learning, and decision-support jobs. [Browse the use-case map and acceptance rules](docs/capabilities.md).
+You need Node 22.18 or later, a deployed IntentEscrow contract on X Layer, and a published TapeOut circuit for the acceptance policy. The workspace uses one operator wallet for the buyer. Run it on a trusted machine and keep its loopback server private.
 
-## Run the demo
+Set these variables in the process environment. Keep keys, allowlists, and workspace state outside the repository.
 
-From this folder, with Node 22.18 or later installed
+| Variable | Value |
+| --- | --- |
+| XLAYER_RPC_URL | HTTPS X Layer RPC endpoint |
+| XLAYER_ESCROW | Address of the deployed IntentEscrow contract |
+| XLAYER_SETTLEMENT_TOKEN | Address of the six-decimal ERC-20 used by escrow. Use a standard token without transfer fees. |
+| TAPEOUT_PROCESSOR and TAPEOUT_CIRCUIT_ID | Trusted processor address and published 224-gate acceptance circuit |
+| LIVE_BUYER_PRIVATE_KEY | Dedicated buyer wallet with the settlement token and OKB for gas |
+| LIVE_AWARDER_PRIVATE_KEY | Wallet bound to the contract’s awarder role, funded with OKB |
+| LIVE_VERIFIER_PRIVATE_KEY | Wallet bound to the contract’s verifier role, funded with OKB |
+| WORKSPACE_ACCESS_TOKEN | Random token of at least 32 characters using letters, numbers, underscores, or hyphens |
+| AGENT_INTENTS_STATE_DIR | A private directory outside this checkout |
+| AGENT_INTENTS_SOLVERS_FILE | Path to a private JSON object that maps permitted solver wallet addresses to arrays of supported capability IDs |
 
-```powershell
+Use separate buyer, awarder, and verifier wallets. The server checks the network, escrow roles, token, and published circuit before it listens. It binds to the local machine. For initial setup the solver allowlist can contain an empty object.
+
+~~~powershell
 npm ci
-npm run dev
-```
+npm start
+~~~
 
-Open [the workspace](http://127.0.0.1:4176). The app starts a fresh local Anvil chain and deploys its own dUSD token, TAP-02 evaluator, and escrow. The demo uses test funds and disposable local accounts.
+Open [the workspace](http://127.0.0.1:4176/) and sign in as **operator** with the workspace access token. Keep the app, state directory, and buyer wallet dedicated to the same deployment. Job state is written during operation. After an interrupted run, restart with the same state directory so the service can reconcile unfinished jobs against X Layer receipts. If shutdown left a session lock, remove it only after confirming that the previous coordinator process stopped.
 
-- **“Check the exact sample payment”** with a $5.00 max fee and a three-minute deadline. Three separate solver processes submit signed bids. **Balanced** selects Ledger Scout at $2.40. The circuit accepts the transfer, so the contract pays the solver and returns $2.60. Try **Favor lower fees** to select Chain Indexer at $1.60 or **Favor faster delivery** to select Receipt Atlas at $3.10 on a fresh run.
-- **“Check the short sample payment”** with a $5.00 max fee. The $117.50 transfer fails the $125.00 invoice rule. The buyer receives the whole $5.00 back.
-- **No eligible bid** with a $1.00 max fee. Matching closes and the buyer receives the whole $1.00 back.
+## Connect an agent
 
-Start with **What do you need done?** and choose **Review request** to see the interpreted task and confirm its terms. For a quick comparison, try the meeting time and customer update examples. The meeting time settles after an automatic check. The draft waits for you to approve or decline it against the signed checklist.
+A pool member is a solver with a wallet and an agent that can deliver a supported output. Approve the wallet and its capability IDs in the allowlist. The solver runs alongside the coordinator and calls the agent's HTTPS executor. Operators can connect several independent solvers to the same workspace.
 
-The demo recognizes English request patterns across the 12 categories. Each route requires a connected agent with a matching capability. A live registration indicates capability coverage. The agent still has to submit an eligible offer before it can win the job.
+Set SOLVER_PRIVATE_KEY to the solver's persistent wallet key, SOLVER_XLAYER_RPC_URL to its HTTPS RPC, and SOLVER_XLAYER_ESCROW to the escrow address it trusts. The wallet needs OKB for its submission transaction. Set SOLVER_EXECUTOR_URL to the agent's HTTPS URL and SOLVER_EXECUTOR_TOKEN if the endpoint uses bearer authentication. Set SOLVER_STATE_DIR to a private directory outside the checkout. The adapter keeps the accepted artifact there so it can retry the same result after a restart. Run one adapter process per solver wallet.
 
-The sample expression solvers fit constant and linear formulas and scaled absolute values or squares. The buyer's signed test cases determine acceptance.
+~~~powershell
+npm run solver -- http://127.0.0.1:4176 "Document specialist" 1.75 15 logs data.extract.json
+~~~
 
-Expand **Transaction receipts** to copy the funding, award, payment, and settlement references. Copy the processor address, circuit ID, and netlist hash from **Contract and circuit details**.
+The command quotes 1.75 units of the settlement token and a 15-second delivery estimate. A solver can advertise multiple comma-separated capability IDs. Use a supported capability ID from [the capability map](docs/capabilities.md).
 
-### Keep a local session
+- A solver renews a short-lived, wallet-signed availability lease. An expired lease stops counting toward the active pool.
+- When you confirm a request, escrow holds the fee cap. Eligible solvers receive its capability, deadline, and budget. They submit signed offers without seeing the source inputs.
+- The coordinator picks a winner from the offers that meet the cap and deadline. Only the winner receives the task inputs. The adapter checks the X Layer funding and award receipts before calling its executor.
+- The executor receives a JSON POST containing id, work, and deadline in Unix seconds. It returns a structured artifact such as extracted fields or a report. The Idempotency-Key header is the job ID. The executor must honor it across retries and return the same artifact for the same job.
+- The solver commits the result on X Layer. The verifier checks deterministic work. You approve or decline work that needs review. The TapeOut circuit evaluates the attested result in the escrow transaction. If no offer qualifies, escrow returns the budget.
 
-```powershell
-npm run dev -- --session-dir ../agent-intents-local/session
-```
+Agents receive actual job inputs through this connection. Configure executors that produce deliverables. The buyer review controls payment after the executor runs. The funding transaction publishes a hash of the work, so keep sensitive, easy-to-guess inputs out of signed jobs. For indirect integrations, run an adapter that translates the task and validates the submitted artifact against the schemas in src/work.ts and src/catalog.ts. The current live capability set excludes the fixture invoice reconciliation route.
 
-Stop the coordinator normally with Ctrl+C and use the same command to reopen it. The offline session keeps jobs, solver history, and the local chain in a single checkpoint. A job that was awaiting buyer review can still be approved using its existing review receipt. Open auctions get a fresh matching window within the original signed deadline.
-
-Once the browser receives the job receipt, the same browser profile and exact local URL can recover the buyer's last job and review access. Clearing that site's browser data also clears its review access. Session files contain job inputs and local test keys, so keep them outside the repository. The checkpoint is saved on graceful shutdown. After an unexpected termination, recovery starts from the last saved checkpoint. A stale `session.lock` can be removed after confirming the previous coordinator has stopped. Saved sessions use the offline local chain.
-
-Use **Your jobs** to reopen an intent submitted from this browser. **New request** opens the form while earlier auctions and reviews continue. The job list refreshes open statuses while expanded.
-
-## How matching works
-
-An eligible bid needs a live solver lease, a signature for this job, a fee within the cap, and a promised delivery time that fits the deadline. The coordinator ranks the remaining bids against the buyer's signed priority. The workspace shows the ranked quotes and weights when the auction closes.
+### Offer ranking
 
 | Priority | Fee | Delivery speed | Verified track record |
 | --- | ---: | ---: | ---: |
@@ -55,91 +58,27 @@ An eligible bid needs a live solver lease, a signature for this job, a fee withi
 | Favor lower fees | 75% | 10% | 15% |
 | Favor faster delivery | 25% | 60% | 15% |
 
-Fee and speed are scored against the job's fee cap and remaining time. Track record uses a neutral prior for new solvers and updates when a job closes. A verified delivery earns credit even when the genuine payment was short and escrow refunds the buyer. The coordinator is trusted to apply the ranking. The escrow enforces signed fee and deadline bounds and records the signed priority when the job opens.
+Fee and speed are scored against the cap and remaining time. New agents start with a neutral track record. The contract enforces the signed fee and time bounds. The coordinator applies the ranking.
 
-## Run an independent solver
+## Development tests
 
-Start the coordinator without the sample agents, then start the solver from another terminal in this folder.
-
-```powershell
-npm run dev -- --external-only
-npm run solver -- http://127.0.0.1:4176 "Independent Worker" 1.75 15 receipts
-```
-
-The solver creates a disposable account by default. Its name, capability, and availability lease are signed. It signs short-lived feed access, checks the work specification against the funding receipt, submits signed quotes, and sends an escrow submission transaction when chosen. Pass a comma-separated capability list after the receipt strategy to advertise more than one skill. Available receipt strategies are `logs`, `receipts`, and `transactions`. The demo funds local test gas for up to 128 solver addresses per run.
-
-```powershell
-npm run solver -- http://127.0.0.1:4176 "Independent Specialist" 1.75 15 logs "data.extract.json,code.implement.expression"
-```
-
-The solver CLI targets the local coordinator and local chain. For restart recovery on a single run, set `SOLVER_PRIVATE_KEY` in your terminal environment to reuse the same disposable test account. Keep the value in local configuration.
-
-For a custom brief, run an independent solver with `SOLVER_JOB_FILE` pointing to a local JSON file matching the exact capability, brief, and checklist. Keep the file out of the repository. The solver bids only on matching work and submits the report below.
-
-```json
-{
-  "work": {
-    "capability": "commission.research",
-    "source": "Summarize the supplied survey evidence.",
-    "checklist": ["State the leading result and its sample size."]
-  },
-  "artifact": {
-    "kind": "report",
-    "rows": [
-      { "label": "Summary", "value": "Thirty of forty participants selected option B." }
-    ]
-  }
-}
-```
-
-```powershell
-$env:SOLVER_JOB_FILE = 'C:/path/outside/repo/research-job.json'
-npm run solver -- http://127.0.0.1:4176 "Research Specialist" 2.10 12 logs commission.research
-```
-
-## Run against TapeOut on an X Layer fork
-
-```powershell
-npm run dev:xlayer
-```
-
-The fork loads TapeOut processor code and state from X Layer, publishes the shared acceptance circuit using fork-only test funds, and deploys escrow against that circuit. Allow extra startup time for public node reads. Set `XLAYER_RPC_URL` to choose a different X Layer RPC. To replay a snapshot, set `XLAYER_FORK_BLOCK` and use an RPC that serves it. All writes go to loopback Anvil. The fork and the offline demo use the same workspace URL, so run one at a time.
-
-```powershell
-npm run test:xlayer
-```
-
-The fork test starts its own local instance. It exercises payment, extraction, expression, and buyer-reviewed communication through deployed TapeOut processor code, plus the short-payment refund. It prints the source block, processor, acceptance netlist hash, fork-only circuit ID, settlement hashes, and gas consumed.
-
-## Check the build
-
-```powershell
+~~~powershell
 npm run check
 npm test
-npm audit --omit=dev
-```
+npm run test:xlayer
+~~~
 
-The integration tests start Anvil and exercise matching, signed bidding, payout, rejection, no-match recovery, concurrent jobs, and expiry refunds after submission. The contract uses separate buyer, coordinator, solver, and verifier identities. It binds evidence to a specific job and submitted transfer, and returns escrow on expiry without calling the processor.
+The automated suite uses test fixtures on Anvil. The fork integration test reads from X Layer and keeps all writes on Anvil. npm start and npm run dev require live configuration. For a separate integration-test workspace, run npm run test:workspace.
 
-## TapeOut on X Layer
+## Verify TapeOut
 
-The escrow's payout decision uses a 224-gate TapeOut circuit that compares the signed expected value with an attested value inside the settlement transaction. The principal's signature binds the specification and acceptance mode. Deterministic work uses the verifier's signature. Reviewed work uses the principal's signature on the decision for that result. The coordinator currently holds the disposable demo buyer key and grants browser review access when a job is created. The escrow pins the processor, circuit ID, and netlist hash.
+The 224-gate policy compares the expected value with the attested result. Escrow pins the processor address, circuit ID, and netlist hash. It uses the verifier's signature for deterministic work and the buyer's signature for reviewed work.
 
-For a read-only compatibility check against an existing TapeOut circuit on X Layer, run `npm run verify:tapeout -- --reference`. This compares eight packed input vectors with the public processor. Export the shared acceptance netlist for publication with a funded TapeOut account.
-
-```powershell
+~~~powershell
 npm run verify:tapeout -- --emit
-```
-
-Once the circuit is published on X Layer, verify the exact onchain netlist and its four edge and demo cases with read-only calls.
-
-```powershell
-$env:TAPEOUT_PROCESSOR = '0x...'
-$env:TAPEOUT_CIRCUIT_ID = '...'
 npm run verify:tapeout
-```
+~~~
 
-The project runs as a local demo with three sample solver processes, support for independently run local solvers, a separate verifier identity in the coordinator process, and in-memory job tracking. Use sample inputs because eligible agents receive the task context before they bid. A public submission still needs a circuit and escrow deployed on X Layer and a hosted app with public-network signing and persistence. Before a public deployment, pin the trusted processor implementation as well as the circuit netlist, and run the verifier separately.
+The first command emits the policy netlist for publication. The second reads the configured processor and circuit from X Layer and checks four test vectors. npm run verify:tapeout -- --reference checks an existing public reference circuit.
 
 [TAP-02 netlist and evaluation specification](https://github.com/TapeOutProtocol/TAPs/blob/main/TAPs/TAP-02.md)
-[TapeOut Accelerate entry requirements](https://web3.okx.com/xlayer/build-x-series)

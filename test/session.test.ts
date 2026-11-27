@@ -4,14 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
-import { startApplication } from "../src/server.ts";
+import { startTestApplication } from "../src/server.ts";
 
 test("a reviewed job resumes on the same escrow after a saved restart", async () => {
   const sessionDir = await mkdtemp(join(tmpdir(), "agent-intents-session-"));
   const settings = { port: 0, bidWindowMs: 1000, sessionDir };
   const source = JSON.stringify({ audience: "Pilot team", topic: "Training starts on Monday.", nextStep: "Review the session notes." });
   const checklist = ["Mention the start day and the preparation step."];
-  let app: Awaited<ReturnType<typeof startApplication>> | undefined;
+  let app: Awaited<ReturnType<typeof startTestApplication>> | undefined;
 
   function read(path: string, options?: RequestInit) {
     assert.ok(app);
@@ -23,10 +23,10 @@ test("a reviewed job resumes on the same escrow after a saved restart", async ()
   }
 
   try {
-    app = await startApplication(settings);
+    app = await startTestApplication(settings);
     const originalCatalog = await json("/api/catalog");
     assert.equal(originalCatalog.savesOnShutdown, true);
-    await assert.rejects(startApplication(settings), /already open/);
+    await assert.rejects(startTestApplication(settings), /already open/);
     const opened = await post("/api/intents", {
       work: { capability: "communication.draft", source, checklist }, maxFee: "5.00", minutes: 3,
     });
@@ -48,7 +48,7 @@ test("a reviewed job resumes on the same escrow after a saved restart", async ()
     await app.close();
     app = undefined;
 
-    app = await startApplication(settings);
+    app = await startTestApplication(settings);
     const catalog = await json("/api/catalog");
     assert.equal(catalog.escrow, originalCatalog.escrow);
     assert.equal(catalog.sessionId, originalCatalog.sessionId);
@@ -76,7 +76,7 @@ test("a reviewed job resumes on the same escrow after a saved restart", async ()
     await app.close();
     app = undefined;
 
-    app = await startApplication({ ...settings, autoSolvers: false });
+    app = await startTestApplication({ ...settings, autoSolvers: false });
     assert.deepEqual((await json(path)).settlement, paid.settlement);
     assert.equal((await json(path)).status, "paid");
   } finally {

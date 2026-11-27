@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { startApplication } from "../src/server.ts";
+import { startTestApplication } from "../src/server.ts";
 
-let app: Awaited<ReturnType<typeof startApplication>>;
-before(async () => { app = await startApplication({ port: 0, bidWindowMs: 850 }); });
+let app: Awaited<ReturnType<typeof startTestApplication>>;
+before(async () => { app = await startTestApplication({ port: 0, bidWindowMs: 850 }); });
 after(async () => { await app?.close(); });
 
 async function submit(scenario: string, maxFee = "5.00", selection?: string) {
