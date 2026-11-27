@@ -1,8 +1,18 @@
-export async function providerJson(url: URL, init: RequestInit, limit = 48_000): Promise<unknown> {
+export class ProviderHttpError extends Error {
+  readonly status: number;
+
+  constructor(status: number) {
+    super("The provider returned HTTP " + status + ".");
+    this.status = status;
+  }
+}
+
+export async function providerJson(url: URL, init: RequestInit, limit = 48_000,
+  jsonErrorStatuses: readonly number[] = []): Promise<unknown> {
   const response = await fetch(url, { ...init, redirect: "error" });
-  if (!response.ok || !response.body) {
+  if ((!response.ok && !jsonErrorStatuses.includes(response.status)) || !response.body) {
     await response.body?.cancel();
-    throw new Error("The provider returned HTTP " + response.status + ".");
+    throw new ProviderHttpError(response.status);
   }
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];

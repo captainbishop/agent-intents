@@ -1,5 +1,5 @@
 import { setTimeout as wait } from "node:timers/promises";
-import { readFile, realpath, rename, unlink, writeFile } from "node:fs/promises";
+import { readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { z } from "zod";
@@ -14,7 +14,7 @@ import type { SolverResult } from "../web/lib/solver-protocol.ts";
 import { acceptsArtifact, artifactSchema, capabilitySchema, extractCapability, identifyArtifact, invoiceCapability, requiredReview, solveArtifact, workCommitment } from "../web/lib/work.ts";
 import type { Work } from "../web/lib/work.ts";
 import { commissionWorkSchema, reportSchema } from "../web/lib/catalog.ts";
-import { A2aDispatchStopped, createA2aProvider } from "../web/lib/a2a.ts";
+import { A2aDispatchStopped, loadA2aProvider } from "../web/lib/a2a.ts";
 import { providerJson } from "../web/lib/provider-http.ts";
 import { logBlockRanges, xLayerNetworkSchema, xLayerNetworks } from "../web/lib/xlayer-rpc.ts";
 
@@ -80,14 +80,7 @@ if (live && (!configuredKey || !hasExecutor || supplied || capabilityList.includ
 const configuredState = process.env.SOLVER_STATE_DIR;
 if (live && !configuredState) throw new Error("Set SOLVER_STATE_DIR to a private directory outside the repository.");
 const solverState = live && configuredState ? (await import("../web/lib/repository.ts")).privateStateDirectory(configuredState) : undefined;
-let swarm: ReturnType<typeof createA2aProvider> | undefined;
-if (a2aFile) {
-  const path = await realpath(a2aFile);
-  if ((await import("../web/lib/repository.ts")).isRepositoryPath(path)) {
-    throw new Error("Keep the provider configuration outside the repository.");
-  }
-  swarm = createA2aProvider(JSON.parse(await readFile(path, "utf8")), capabilityList, process.env.SOLVER_A2A_TOKEN);
-}
+const swarm = a2aFile ? await loadA2aProvider(a2aFile, capabilityList, process.env.SOLVER_A2A_TOKEN) : undefined;
 const pinnedEscrow = process.env.SOLVER_XLAYER_ESCROW;
 if (live && (!pinnedEscrow || !isAddress(pinnedEscrow) || !isAddressEqual(pinnedEscrow, catalog.escrow))) {
   throw new Error("The coordinator escrow does not match SOLVER_XLAYER_ESCROW.");

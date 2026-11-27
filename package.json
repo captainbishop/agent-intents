@@ -18,6 +18,7 @@
     "verify:deployment": "node scripts/verify-deployment.ts",
     "verify:tapeout": "node agent-intents-tapeout/verify.ts",
     "discover:swarms": "node scripts/discover-swarms.ts",
+    "check:provider": "node scripts/check-provider.ts",
     "test:workspace": "node web/app/server.ts --integration-fixtures",
     "test:xlayer": "node scripts/verify-xlayer-fork.ts",
     "solver": "node scripts/solver.ts"

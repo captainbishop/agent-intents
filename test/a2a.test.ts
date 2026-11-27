@@ -32,6 +32,51 @@ test("the A2A card must advertise the approved skill and a same-origin endpoint"
   assert.equal((await inspectAgentCard(cardUrl)).endpoint.href, card.url);
 });
 
+test("the connection check uses the selected A2A 1.0 endpoint, tenant and bearer token", async ({ mock }) => {
+  const tenant = "document-team";
+  const requests = mock.method(globalThis, "fetch", async (url: URL, init?: RequestInit) => {
+    assert.equal(init?.redirect, "error");
+    assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer test-token");
+    if (!init?.method) {
+      assert.equal(url.href, cardUrl);
+      return Response.json({ ...card, supportedInterfaces: [
+        { url: card.url, protocolBinding: "JSONRPC", protocolVersion: "1.0.1", tenant },
+      ] });
+    }
+    assert.equal(url.href, card.url);
+    assert.equal(new Headers(init.headers).get("A2A-Version"), "1.0");
+    const request = JSON.parse(String(init.body));
+    assert.equal(request.method, "GetTask");
+    assert.deepEqual(request.params, { id: request.params.id, historyLength: 0, tenant });
+    assert.match(request.params.id, /^[0-9a-f-]{36}$/);
+    assert.notEqual(request.params.id, request.id);
+    return Response.json({ jsonrpc: "2.0", id: request.id, error: { code: -32001, message: "Task not found" } }, { status: 404 });
+  });
+  assert.deepEqual(await createA2aProvider(settings, capabilities, "test-token").checkConnection(), { protocol: "1.0" });
+  assert.equal(requests.mock.callCount(), 2);
+});
+
+for (const { name, status, code, mismatched, expectedError } of [
+  { name: "accepts a correlated task-not-found response", status: 200, code: -32001 },
+  { name: "rejects an authentication failure", status: 401, code: -32001, expectedError: /HTTP 401/ },
+  { name: "reports an unavailable lookup method", status: 404, code: -32601, expectedError: /does not support/ },
+  { name: "rejects an error for a different request", status: 200, code: -32001, mismatched: true, expectedError: /mismatched RPC/ },
+]) {
+  test("the A2A 0.3 connection check " + name, async ({ mock }) => {
+    mock.method(globalThis, "fetch", async (_url: URL, init?: RequestInit) => {
+      if (!init?.method) return Response.json(card);
+      assert.equal(new Headers(init.headers).get("A2A-Version"), null);
+      const request = JSON.parse(String(init.body));
+      assert.equal(request.method, "tasks/get");
+      return Response.json({ jsonrpc: "2.0", id: mismatched ? "another-request" : request.id,
+        error: { code, message: "Provider error" } }, { status });
+    });
+    const check = createA2aProvider(settings, capabilities).checkConnection();
+    if (expectedError) await assert.rejects(check, expectedError);
+    else assert.deepEqual(await check, { protocol: "0.3" });
+  });
+}
+
 test("the adapter resumes the awarded A2A task and preserves its exact deliverable across restarts", async ({ mock }) => {
   const directory = await mkdtemp(join(tmpdir(), "agent-intents-a2a-"));
   const dispatch = join(directory, "dispatch.json");

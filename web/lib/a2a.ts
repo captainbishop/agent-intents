@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { readFile, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import { setTimeout as wait } from "node:timers/promises";
 import { z } from "zod";
 import { catalog } from "./catalog.ts";
 import { providerJson } from "./provider-http.ts";
+import { isRepositoryPath } from "./repository.ts";
 import { acceptsArtifact, artifactSchema, capabilitySchema, requiredReview } from "./work.ts";
 import type { Artifact, Capability, Work } from "./work.ts";
 
@@ -81,6 +82,10 @@ const modernSend = z.union([
 const responseSchema = z.object({
   jsonrpc: z.literal("2.0"), id: z.string(), result: z.unknown(),
 });
+const lookupErrorSchema = z.object({
+  jsonrpc: z.literal("2.0"), id: z.string(), result: z.never().optional(),
+  error: z.object({ code: z.number().int(), message: z.string() }),
+});
 const dispatchSchema = z.discriminatedUnion("state", [
   z.object({ state: z.literal("sending") }),
   z.object({ state: z.literal("task"), id: z.string(), contextId: z.string().optional(), endpoint: z.string(),
@@ -94,6 +99,7 @@ type Endpoint = { endpoint: URL; protocol: z.infer<typeof wireVersion>; tenant?:
 type Connection = Endpoint & { bindings: Map<Capability, Skill>; validUntil: number };
 
 export class A2aDispatchStopped extends Error {}
+export class A2aConnectionError extends Error {}
 
 function isProviderUrl(url: URL) {
   return url.protocol === "https:" && !url.username && !url.password && !url.hash;
@@ -102,7 +108,7 @@ function isProviderUrl(url: URL) {
 function httpsUrl(value: string) {
   const url = new URL(value);
   if (!isProviderUrl(url)) {
-    throw new Error("Use an approved HTTPS URL without embedded credentials.");
+    throw new A2aConnectionError("Use an approved HTTPS URL without embedded credentials.");
   }
   return url;
 }
@@ -131,7 +137,7 @@ export async function inspectAgentCard(cardUrl: string, token?: string) {
   const legacy = selected ? undefined : legacyCard.safeParse(raw).data;
   const card = selected ? modern : legacy;
   if (card && new Set(card.skills.map(({ id }) => id)).size !== card.skills.length) {
-    throw new Error("Agent Card skill IDs must be unique.");
+    throw new A2aConnectionError("Agent Card skill IDs must be unique.");
   }
   if (modern && selected) {
     return { endpoint: new URL(selected.url), protocol: "1.0" as const, tenant: selected.tenant,
@@ -141,9 +147,23 @@ export async function inspectAgentCard(cardUrl: string, token?: string) {
   }
   const legacyInterface = legacy && [{ url: legacy.url, transport: legacy.preferredTransport }, ...legacy.additionalInterfaces]
     .find(({ url, transport }) => approves(url, transport));
-  if (!legacy || !legacyInterface) throw new Error("The Agent Card needs a supported same-origin A2A JSON-RPC endpoint.");
+  if (!legacy || !legacyInterface) throw new A2aConnectionError("The Agent Card needs a supported same-origin A2A JSON-RPC endpoint.");
   return { endpoint: new URL(legacyInterface.url), protocol: "0.3" as const, tenant: undefined,
     auth: "optional" as const, requiresExtension: false, card: legacy };
+}
+
+export async function loadA2aProvider(file: string, capabilities: Capability[], token?: string) {
+  const path = await realpath(file).catch(() => {
+    throw new A2aConnectionError("Set SOLVER_A2A_FILE to a readable provider configuration file.");
+  });
+  if (isRepositoryPath(path)) throw new A2aConnectionError("Keep the provider configuration outside the repository.");
+  let configuration: unknown;
+  try {
+    configuration = JSON.parse(await readFile(path, "utf8"));
+  } catch {
+    throw new A2aConnectionError("The provider configuration must be a readable JSON file.");
+  }
+  return createA2aProvider(configuration, capabilities, token);
 }
 
 async function saveDispatch(path: string, record: Dispatch) {
@@ -173,7 +193,9 @@ function deliverable(parts: z.infer<typeof part>[], work: Work): Artifact {
 }
 
 export function createA2aProvider(configuration: unknown, capabilities: Capability[], token?: string) {
-  const settings = settingsSchema.parse(configuration);
+  const parsed = settingsSchema.safeParse(configuration);
+  if (!parsed.success) throw new A2aConnectionError("Provide a cardUrl and a skills map from capability IDs to Agent Card skill IDs.");
+  const settings = parsed.data;
   const source = httpsUrl(settings.cardUrl);
   const headers = { "Content-Type": "application/json", ...(token ? { Authorization: "Bearer " + token } : {}) };
   let connection: Connection | undefined;
@@ -181,17 +203,17 @@ export function createA2aProvider(configuration: unknown, capabilities: Capabili
 
   async function connect() {
     const current = await inspectAgentCard(source.href, token);
-    if (current.requiresExtension) throw new Error("The Agent Card requires an unsupported A2A extension.");
-    if (current.auth === "unsupported") throw new Error("The Agent Card requires an unsupported authentication scheme.");
-    if (current.auth === "bearer" && !token?.trim()) throw new Error("The Agent Card requires a configured bearer token.");
+    if (current.requiresExtension) throw new A2aConnectionError("The Agent Card requires an unsupported A2A extension.");
+    if (current.auth === "unsupported") throw new A2aConnectionError("The Agent Card requires an unsupported authentication scheme.");
+    if (current.auth === "bearer" && !token?.trim()) throw new A2aConnectionError("The Agent Card requires a configured bearer token.");
     const bindings = new Map<Capability, Skill>();
     for (const capability of capabilities) {
       const skill: z.infer<typeof modernSkill> | undefined = current.card.skills.find(({ id }) => id === settings.skills[capability]);
-      if (!skill) throw new Error("The Agent Card does not advertise the approved skill for " + capability + ".");
+      if (!skill) throw new A2aConnectionError("The Agent Card does not advertise the approved skill for " + capability + ".");
       if (current.protocol === "1.0" && skill.securityRequirements) {
         const auth = authentication(skill.securityRequirements, current.card.securitySchemes);
-        if (auth === "unsupported") throw new Error("The approved skill requires an unsupported authentication scheme.");
-        if (auth === "bearer" && !token?.trim()) throw new Error("The approved skill requires a configured bearer token.");
+        if (auth === "unsupported") throw new A2aConnectionError("The approved skill requires an unsupported authentication scheme.");
+        if (auth === "bearer" && !token?.trim()) throw new A2aConnectionError("The approved skill requires a configured bearer token.");
       }
       const input = skill.inputModes ?? current.card.defaultInputModes;
       const output = skill.outputModes ?? current.card.defaultOutputModes;
@@ -200,7 +222,7 @@ export function createA2aProvider(configuration: unknown, capabilities: Capabili
       const needsReview = catalog.find(({ id }) => id === capability)?.acceptance === "review";
       const supportedOutput = output.filter((mode) => mode === "application/json" || (needsReview && mode === "text/plain"));
       if ((!acceptsText && !acceptsJson) || !supportedOutput.length) {
-        throw new Error("The approved skill cannot handle the required input or deliverable for " + capability + ".");
+        throw new A2aConnectionError("The approved skill cannot handle the required input or deliverable for " + capability + ".");
       }
       bindings.set(capability, { id: skill.id, acceptsJson, output: supportedOutput });
     }
@@ -214,17 +236,35 @@ export function createA2aProvider(configuration: unknown, capabilities: Capabili
     return refreshing;
   }
 
-  async function rpc(target: Endpoint, operation: "send" | "get", params: object, signal: AbortSignal) {
+  function rpcRequest(target: Endpoint, operation: "send" | "get", params: object, signal: AbortSignal) {
     const id = randomUUID();
     const modern = target.protocol === "1.0";
     const methods = modern ? { send: "SendMessage", get: "GetTask" } : { send: "message/send", get: "tasks/get" };
-    const response = responseSchema.parse(await providerJson(target.endpoint, {
+    const init = {
       method: "POST", headers: modern ? { ...headers, "A2A-Version": target.protocol } : headers, signal,
       body: JSON.stringify({ jsonrpc: "2.0", id, method: methods[operation], params: { ...params, tenant: target.tenant } }),
-    }));
+    };
+    return { id, init };
+  }
+
+  async function rpc(target: Endpoint, operation: "send" | "get", params: object, signal: AbortSignal) {
+    const { id, init } = rpcRequest(target, operation, params, signal);
+    const response = responseSchema.parse(await providerJson(target.endpoint, init));
     if (response.id !== id) throw new Error("The provider returned a mismatched RPC response.");
-    if (!modern) return legacyResult.parse(response.result);
+    if (target.protocol === "0.3") return legacyResult.parse(response.result);
     return operation === "send" ? modernSend.parse(response.result) : modernTask.parse(response.result);
+  }
+
+  async function checkConnection() {
+    const target = await refresh();
+    const { id, init } = rpcRequest(target, "get", { id: randomUUID(), historyLength: 0 }, AbortSignal.timeout(10000));
+    const response = lookupErrorSchema.safeParse(await providerJson(target.endpoint, init, 48_000, [404]));
+    if (!response.success) throw new A2aConnectionError("The task lookup did not return a valid JSON-RPC error.");
+    if (response.data.id !== id) throw new A2aConnectionError("The provider returned a mismatched RPC response.");
+    const { code } = response.data.error;
+    if (code === -32601) throw new A2aConnectionError("The task endpoint does not support the advertised A2A lookup method.");
+    if (code !== -32001) throw new A2aConnectionError("The provider rejected the task lookup (RPC error " + code + ").");
+    return { protocol: target.protocol };
   }
 
   async function getTask(target: Endpoint, id: string, contextId: string | undefined, signal: AbortSignal) {
@@ -300,5 +340,5 @@ export function createA2aProvider(configuration: unknown, capabilities: Capabili
     return artifact;
   }
 
-  return { refresh, execute };
+  return { refresh, execute, checkConnection };
 }

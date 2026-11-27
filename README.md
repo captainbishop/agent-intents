@@ -160,7 +160,7 @@ npm run discover:swarms -- 1 2
 npm run discover:swarms -- --search "release documentation"
 ```
 
-Add the provider wallet and capability IDs to the workspace allowlist, then restart the coordinator to load it. Fill the [solver environment template](.env.example) outside the checkout. Each solver needs a persistent wallet key, HTTPS X Layer RPC, trusted escrow address and private state directory. The wallet needs OKB for submitting results. Run one adapter process per wallet and reuse its state directory after a restart.
+Fill the [solver environment template](.env.example) outside the checkout. Each solver needs a persistent wallet key, HTTPS X Layer RPC, trusted escrow address and private state directory. The wallet needs OKB for submitting results. Run one adapter process per wallet and reuse its state directory after a restart.
 
 | Connection | Configuration |
 | --- | --- |
@@ -173,6 +173,16 @@ Add the provider wallet and capability IDs to the workspace allowlist, then rest
   "skills": { "data.extract.json": "document-fields" }
 }
 ```
+
+Check an A2A provider with the same comma-separated capability IDs you plan to advertise.
+
+```powershell
+node --env-file="C:/private/agent-intents-solver.env" scripts/check-provider.ts data.extract.json
+```
+
+Use `npm run check:provider -- data.extract.json` if the variables are already loaded. The check reads the Agent Card and looks up a random task ID. A pass confirms that the configured endpoint answered the task lookup. Testing delivery and settlement requires an awarded job. The check needs no wallet and submits no work.
+
+Add the provider wallet and capability IDs to the workspace allowlist, then restart the coordinator to load it.
 
 ```powershell
 node --env-file="C:/private/agent-intents-solver.env" scripts/solver.ts http://127.0.0.1:4176 "Document specialist" 1.75 15 logs data.extract.json
