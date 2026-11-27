@@ -3,7 +3,7 @@ import { timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { getAddress } from "viem";
 import type { Hex } from "viem";
-import { DuplicateRequest, NoAvailableSolver } from "../../lib/exchange.ts";
+import { DraftUnavailable, DuplicateRequest, NoAvailableSolver } from "../../lib/exchange.ts";
 import type { Chain, createExchange } from "../../lib/exchange.ts";
 import { feedProofSchema, leaseSchema, offerSchema, resultProofSchema, resultSchema } from "../../lib/solver-protocol.ts";
 import { selectionModes } from "../../lib/selection.ts";
@@ -21,6 +21,8 @@ const requestSchema = z.object({
   selection: z.enum(selectionModes).default("balanced"),
   requestId: z.uuidv4().optional(),
 }).strict();
+const draftRequestSchema = requestSchema.pick({ maxFee: true, minutes: true, selection: true, requestId: true })
+  .required({ requestId: true }).extend({ brief: handoffSchema });
 
 const assets = {
   "/": ["index.html", "text/html; charset=utf-8"],
@@ -89,7 +91,7 @@ export function workspaceHandler({ chain, exchange, live, testFixtures, provider
       }
     }
     const expectedDeployment = request.headers["x-workspace-deployment"];
-    const operatorWrite = method === "POST" && (path === "/api/intents" || /^\/api\/intents\/0x[\da-f]{64}\/(?:review|refund)$/.test(path));
+    const operatorWrite = method === "POST" && (path === "/api/intents" || /^\/api\/intents\/0x[\da-f]{64}\/(?:review|refund|draft)$/.test(path));
     const requireDeployment = live && operatorWrite && (testnet || origin || request.headers["sec-fetch-mode"]);
     if ((expectedDeployment !== undefined || requireDeployment) && expectedDeployment !== deployment) {
       return json(response, 409, { error: "The workspace deployment changed. Reload this page before continuing." });
@@ -162,7 +164,7 @@ export function workspaceHandler({ chain, exchange, live, testFixtures, provider
         }
         return json(response, 202, await exchange.create(work, maxFee, minutes, selection, requestId, handoff && { handoff }));
       }
-      const match = /^\/api\/intents\/(0x[\da-f]{64})(?:\/(refund|review|bids|results))?$/.exec(path);
+      const match = /^\/api\/intents\/(0x[\da-f]{64})(?:\/(refund|review|bids|results|draft))?$/.exec(path);
       if (match) {
         const id = match[1] as Hex;
         if (method === "GET" && !match[2]) {
@@ -173,6 +175,12 @@ export function workspaceHandler({ chain, exchange, live, testFixtures, provider
           const key = request.headers["x-review-key"];
           const context = exchange.reviewContext(id, typeof key === "string" ? key : "");
           return context ? json(response, 200, context) : json(response, 403, { error: "This review belongs to the buyer." });
+        }
+        if (method === "POST" && match[2] === "draft") {
+          const input = draftRequestSchema.safeParse(await readJson(request).catch(() => undefined));
+          if (!input.success) return json(response, 400, { error: "Provide an audience, acceptance checklist, max fee, and deadline for the draft." });
+          const { brief, maxFee, minutes, selection, requestId } = input.data;
+          return json(response, 202, await exchange.createDraft(id, brief, maxFee, minutes, selection, requestId));
         }
         if (method === "POST" && match[2] === "bids") {
           const offer = offerSchema.safeParse(await readJson(request).catch(() => undefined));
@@ -206,6 +214,7 @@ export function workspaceHandler({ chain, exchange, live, testFixtures, provider
     } catch (error) {
       if (error instanceof NoAvailableSolver) return json(response, 409, { error: "No approved agent is connected for this task. No fee was locked." });
       if (error instanceof DuplicateRequest) return json(response, 409, { error: "This confirmation was already used with different terms. Review the request again." });
+      if (error instanceof DraftUnavailable) return json(response, 409, { error: error.message });
       if (!live) console.error(error);
       else console.error("Live workspace request failed.");
       return json(response, 500, { error: "The workspace could not complete this request." });

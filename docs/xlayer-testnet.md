@@ -20,6 +20,8 @@ Submit a reviewed task and approve the delivery. The settlement receipt should s
 
 For a handoff, connect one provider for `data.extract.json` and a second for `commission.communication`. Ask for a release update from a brief containing Project, Release and Owner lines. The coordinator should pass the verified fields to the drafting provider after the extraction settles. Review the draft before closing its escrow.
 
+To draft later, open the settled extraction and choose **Draft an update**. Enter the audience, checklist, fee cap and time limit. The writer receives the verified fields and the new brief. The draft has its own escrow and approval.
+
 ## Connect independently operated solvers
 
 Set `PROVIDER_API_PORT=4177` in the coordinator's private environment file. The provider API listens on `127.0.0.1` and exposes the chain details, leases, signed job feeds, bids and results. Point a dedicated HTTPS reverse proxy at that port. Keep the operator workspace port private. For example, use a Caddy site with your own hostname and point its DNS at the proxy.

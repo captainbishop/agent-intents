@@ -89,6 +89,51 @@ test("an approved request hands only verified fields from the winning extractor 
     const failed = await until(() => get("/api/intents/" + rejected.id), (job) => job.status === "refunded");
     assert.equal(failed.handoff.status, "skipped");
     assert.equal(calls.filter(({ work }) => work.capability === "commission.communication").length, 1);
+
+    const later = { brief: { audience: "Support team", checklist: ["Name the project, release, and owner."] },
+      maxFee: "3.00", minutes: 3, requestId: randomUUID() };
+    assert.equal((await post("/api/intents/" + rejected.id + "/draft", later)).status, 409);
+    const standalone = await (await post("/api/intents", {
+      work: route.work, maxFee: "2.00", minutes: 3, requestId: randomUUID(),
+    })).json();
+    const extractionPath = "/api/intents/" + standalone.id;
+    await until(() => get(extractionPath), (job) => job.status === "paid");
+    assert.equal((await get(extractionPath)).canDraft, true);
+    assert.equal((await post(extractionPath + "/draft", { ...later, work: route.work })).status, 400);
+    const submissions = await Promise.all([post(extractionPath + "/draft", later), post(extractionPath + "/draft", later)]);
+    assert.deepEqual(submissions.map(({ status }) => status), [202, 202]);
+    const [opened, repeated] = await Promise.all(submissions.map((response) => response.json()));
+    assert.deepEqual(repeated, opened);
+    assert.equal((await post(extractionPath + "/draft", { ...later, requestId: randomUUID() })).status, 409);
+    const after = await until(() => get("/api/intents/" + opened.id), (job) => job.status === "awaiting_review");
+    assert.equal(after.parent, standalone.id);
+    assert.equal(after.maxFee, "3.00");
+    assert.equal(after.settlement, undefined);
+    const source = await get(extractionPath);
+    assert.equal(source.handoff.id, opened.id);
+    assert.equal(source.canDraft, false);
+    assert.equal(calls.filter(({ work }) => work.capability === extractCapability).length, 3);
+    const laterCalls = calls.filter(({ work }) => work.capability === "commission.communication");
+    assert.equal(laterCalls.length, 2);
+    assert.deepEqual(JSON.parse(laterCalls[1].work.source!).facts, facts);
+    assert.equal(JSON.parse(laterCalls[1].work.source!).audience, "Support team");
+    assert.ok(!laterCalls[1].work.source!.includes("Internal note"));
+    const reviewPath = "/api/intents/" + opened.id + "/review";
+    assert.equal((await post(reviewPath, { accept: true, reviewKey: queued.reviewKey })).status, 403);
+    assert.equal((await post(reviewPath, { accept: false, reviewKey: opened.reviewKey })).status, 200);
+    assert.equal((await get("/api/intents/" + opened.id)).settlement.refunded, "3.00");
+    assert.equal((await get(extractionPath)).canDraft, true);
+    assert.deepEqual(await (await post(extractionPath + "/draft", later)).json(), opened);
+    const retryResponse = await post(extractionPath + "/draft", { ...later, requestId: randomUUID() });
+    assert.equal(retryResponse.status, 202);
+    const retry = await retryResponse.json();
+    assert.notEqual(retry.id, opened.id);
+    assert.notEqual(retry.reviewKey, opened.reviewKey);
+    const retryPath = "/api/intents/" + retry.id;
+    await until(() => get(retryPath), (job) => job.status === "awaiting_review");
+    assert.equal((await post(retryPath + "/review", { accept: true, reviewKey: retry.reviewKey })).status, 200);
+    assert.equal((await get(retryPath)).settlement.paid, "2.25");
+    assert.equal((await get(extractionPath)).handoff.id, retry.id);
   } finally {
     for (const worker of workers) worker.kill();
     await app.close();

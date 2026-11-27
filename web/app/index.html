@@ -167,6 +167,37 @@
         <h2 id="handoff-title"></h2>
         <p class="input-hint" id="handoff-status"></p>
         <button type="button" class="secondary" id="handoff-link" hidden></button>
+        <button type="button" class="secondary" id="prepare-draft" aria-controls="draft-form" hidden>Draft an update</button>
+        <form id="draft-form" autocomplete="off" hidden>
+          <fieldset id="draft-fields">
+            <legend class="visually-hidden">Draft delegation terms</legend>
+            <label class="task-control">
+              <span>Who is the update for?</span>
+              <input id="draft-audience" name="audience" type="text" maxlength="80" required>
+            </label>
+            <label class="task-control review-criteria">
+              <span>Acceptance checklist</span>
+              <textarea id="draft-criteria" name="criteria" rows="2" maxlength="648" required>Use the verified project, release, and owner.
+Write a short update for the intended audience.</textarea>
+            </label>
+            <div class="terms">
+              <label>
+                <span>Max fee</span>
+                <span class="money-input"><input id="draft-fee" name="maxFee" type="text" value="5.00" inputmode="decimal" maxlength="5" required><span class="unit" id="draft-fee-unit"></span></span>
+              </label>
+              <label>
+                <span>Time limit</span>
+                <span class="money-input"><input name="minutes" type="number" value="3" min="1" max="120" step="1" required><span class="unit">min</span></span>
+              </label>
+            </div>
+            <p class="input-hint" id="draft-funding-note">Delegating locks the draft fee cap. The selected writer receives the verified fields, audience, and checklist. You review the draft before payment.</p>
+            <div class="review-actions">
+              <button class="primary" id="submit-draft" type="submit" aria-describedby="draft-funding-note">Delegate draft</button>
+              <button class="secondary" id="cancel-draft" type="button">Cancel</button>
+            </div>
+          </fieldset>
+          <p id="draft-error" class="form-error" role="alert" hidden></p>
+        </form>
       </section>
       <ol class="dispatch" id="dispatch" aria-label="Job progress" hidden>
         <li><span>Find an agent</span><span class="visually-hidden"></span></li>

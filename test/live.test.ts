@@ -39,8 +39,10 @@ test("a live operator request is scoped to the deployment it opened", async () =
     const { sessionId } = await fetch(url + "/api/catalog").then((response) => response.json());
     assert.equal(sessionId, chain.escrow + "." + chain.buyer.address);
     const stale = { "X-Workspace-Deployment": "1952." + sessionId };
+    const draft = "/api/intents/0x" + "a".repeat(64) + "/draft";
     assert.equal((await fetch(url + "/api/jobs", { headers: stale })).status, 409);
     assert.equal((await fetch(url + "/api/intents", { method: "POST", headers: stale })).status, 409);
+    assert.equal((await fetch(url + draft, { method: "POST", headers: stale })).status, 409);
     assert.equal((await fetch(url + "/api/intents", { method: "POST", headers: { Origin: url } })).status, 409);
     const current = { "X-Workspace-Deployment": sessionId };
     assert.equal((await fetch(url + "/api/jobs", { headers: current })).status, 200);
@@ -75,7 +77,7 @@ test("the provider listener accepts signed leases and keeps operator routes priv
     for (const path of ["/", "/app.js", "/api/agents", "/api/jobs", "/api/intents/" + job, "/api/intents/" + job + "/review"]) {
       assert.equal((await fetch(url + path, { headers })).status, 404, path);
     }
-    for (const path of ["/api/route", "/api/intents", "/api/intents/" + job + "/review", "/api/intents/" + job + "/refund"]) {
+    for (const path of ["/api/route", "/api/intents", "/api/intents/" + job + "/review", "/api/intents/" + job + "/refund", "/api/intents/" + job + "/draft"]) {
       assert.equal((await fetch(url + path, { method: "POST", headers })).status, 404, path);
     }
     for (const [account, expectedStatus] of [[unapproved, 403], [provider, 200]] as const) {

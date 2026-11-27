@@ -1,5 +1,6 @@
 const $ = (id) => document.getElementById(id);
 const form = $("job-form");
+const draftForm = $("draft-form");
 const submit = $("submit");
 const fields = $("job-fields");
 const requestInput = $("request");
@@ -7,6 +8,7 @@ const jobHistory = $("job-history");
 const agentDirectory = $("agent-directory");
 let routePending = false;
 let proposal;
+let draftRequestId;
 let routeDetails = {};
 let draftTerms;
 let draftView = "compose";
@@ -77,6 +79,18 @@ const setError = (message, id = "form-error") => {
 const post = (body) => ({
   method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
 });
+
+function acceptanceCriteria(input) {
+  const checklist = String(input).split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  if (checklist.length && checklist.length <= 8 && checklist.every((line) => line.length <= 80)) return checklist;
+}
+
+function feeAmount(input) {
+  const raw = String(input).trim();
+  if (!/^\d{1,2}(?:\.\d{1,2})?$/.test(raw) || Number(raw) === 0) return;
+  const [whole, cents = ""] = raw.split(".");
+  return Number(whole).toString() + "." + cents.padEnd(2, "0");
+}
 
 async function api(path, options) {
   if (workspaceDeployment) {
@@ -241,6 +255,7 @@ function clearJobView(view = "compose") {
   currentJob = undefined;
   lastRender = undefined;
   reviewContext = undefined;
+  closeDraftForm();
   reconnecting = false;
   showView(view);
   renderHistory();
@@ -256,6 +271,7 @@ function openJob(id, moveFocus = false) {
   currentJob = id;
   lastRender = undefined;
   reviewContext = undefined;
+  closeDraftForm();
   jobStorage.setItem(activeJobKey(), id);
   showView("job-view");
   jobHistory.open = false;
@@ -628,21 +644,80 @@ function render(job) {
 }
 
 function renderHandoff(job) {
-  const { handoff, parent } = job;
-  $("handoff-panel").hidden = !handoff && !parent;
-  if (!handoff && !parent) return;
-  $("handoff-title").textContent = parent ? "Release update · Step 2 of 2" : "Release update · Step 1 of 2";
+  const { handoff, parent, canDraft } = job;
+  $("handoff-panel").hidden = !handoff && !parent && !canDraft;
+  if (!canDraft && !draftForm.hidden && !posting) closeDraftForm();
+  $("prepare-draft").hidden = !canDraft || !draftForm.hidden;
+  if ($("handoff-panel").hidden) return;
+  $("handoff-title").textContent = parent ? "Release update · Step 2 of 2" : handoff ? "Release update · Step 1 of 2" : "Release update";
   const status = $("handoff-status");
   status.textContent = handoff ? ({
     waiting: job.status === "paid" ? "Opening the draft step…" : "Drafting starts after the fields are verified.",
     skipped: "The draft step did not open. Its fee was never locked.",
     expired: "There is too little time to open the draft step. Its fee was never locked.",
-  }[handoff.status] ?? ("Draft: " + phases[handoff.status][0] + (handoff.provider ? " · " + handoff.provider : ""))) : "Based on the verified release details.";
+  }[handoff.status] ?? ("Draft: " + phases[handoff.status][0] + (handoff.provider ? " · " + handoff.provider : ""))) : parent ?
+    "Based on the verified release details." : "Use these verified fields in a draft whenever you’re ready.";
   const link = $("handoff-link");
   link.hidden = !parent && !handoff?.id;
   link.dataset.job = parent ?? handoff?.id ?? "";
   link.textContent = parent ? "View extraction" : "View draft step";
 }
+
+function closeDraftForm() {
+  draftForm.hidden = true;
+  draftForm.reset();
+  draftRequestId = undefined;
+  setError(undefined, "draft-error");
+}
+
+$("prepare-draft").addEventListener("click", () => {
+  if (!currentJob || posting || routePending) return;
+  draftRequestId = crypto.randomUUID();
+  $("prepare-draft").hidden = true;
+  $("draft-fee-unit").textContent = tokenSymbol;
+  draftForm.hidden = false;
+  $("draft-audience").focus();
+});
+
+$("cancel-draft").addEventListener("click", () => {
+  closeDraftForm();
+  $("prepare-draft").hidden = false;
+  $("prepare-draft").focus();
+});
+
+draftForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!currentJob || !draftRequestId || posting || routePending) return;
+  const terms = new FormData(draftForm);
+  const audience = String(terms.get("audience")).trim();
+  const checklist = acceptanceCriteria(terms.get("criteria"));
+  const maxFee = feeAmount(terms.get("maxFee"));
+  if (!audience || !checklist || !maxFee) {
+    const [message, id] = !audience ? ["Enter who the update is for.", "draft-audience"] : !checklist ?
+      ["Add 1–8 acceptance criteria, up to 80 characters per line.", "draft-criteria"] :
+      ["Enter a max fee from 0.01 to 99.99 " + tokenSymbol + ".", "draft-fee"];
+    setError(message, "draft-error");
+    $(id).focus();
+    return;
+  }
+  posting = true;
+  $("draft-fields").disabled = true;
+  $("submit-draft").textContent = "Funding escrow…";
+  setError(undefined, "draft-error");
+  try {
+    const { id, reviewKey } = await api("/api/intents/" + currentJob + "/draft", post({
+      brief: { audience, checklist }, maxFee, minutes: Number(terms.get("minutes")), requestId: draftRequestId,
+    }));
+    if (reviewKey) jobStorage.setItem(reviewKeyName(id), reviewKey);
+    await openJob(id, true);
+  } catch (error) {
+    setError(error.message, "draft-error");
+  } finally {
+    $("draft-fields").disabled = false;
+    $("submit-draft").textContent = "Delegate draft";
+    posting = false;
+  }
+});
 
 async function poll(id, version) {
   if (version !== viewVersion) return;
@@ -697,8 +772,8 @@ form.addEventListener("submit", async (event) => {
   let work = proposal.work;
   let handoff = proposal.handoff;
   if (work.checklist || handoff) {
-    const checklist = String(terms.get("criteria")).split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-    if (!checklist.length || checklist.length > 8 || checklist.some((line) => line.length > 80)) {
+    const checklist = acceptanceCriteria(terms.get("criteria"));
+    if (!checklist) {
       setError("Add 1–8 acceptance criteria, up to 80 characters per line.");
       $("criteria").focus();
       return;
@@ -706,14 +781,12 @@ form.addEventListener("submit", async (event) => {
     if (handoff) handoff = { ...handoff, checklist };
     else work = { ...work, checklist };
   }
-  const rawFee = String(terms.get("maxFee")).trim();
-  if (!/^\d{1,2}(?:\.\d{1,2})?$/.test(rawFee) || Number(rawFee) === 0) {
+  const maxFee = feeAmount(terms.get("maxFee"));
+  if (!maxFee) {
     setError("Enter a max fee from 0.01 to 99.99 " + tokenSymbol + ".");
     $("max-fee").focus();
     return;
   }
-  const [whole, cents = ""] = rawFee.split(".");
-  const maxFee = Number(whole).toString() + "." + cents.padEnd(2, "0");
   if (handoff && maxFee === "0.01") {
     setError("Enter at least 0.02 " + tokenSymbol + " for both steps.");
     $("max-fee").focus();

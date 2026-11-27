@@ -9,7 +9,7 @@ import { bidTypes, feedTypes, identifyPayment, leaseTypes, matchesOpenedReceipt,
 import type { SolverLease, SolverOffer, SolverResult } from "./solver-protocol.ts";
 import { rankOffers, selectionModes, weights } from "./selection.ts";
 import type { Selection, TrackRecord } from "./selection.ts";
-import { capabilities, checkArtifact, identifyArtifact, invoice, invoiceCapability, requiredReview, targetValue, workCommitment } from "./work.ts";
+import { capabilities, checkArtifact, extractCapability, identifyArtifact, invoice, invoiceCapability, requiredReview, targetValue, workCommitment } from "./work.ts";
 import type { Artifact, Capability, Work, WorkCheck, WorkRequest } from "./work.ts";
 import { draftingCapability, draftingWork } from "./handoff.ts";
 import type { CommunicationHandoff } from "./handoff.ts";
@@ -38,7 +38,7 @@ type VerifiedEvidence = { resultId: Hex; submission: Hex } & (
   { artifact: Artifact; checks: WorkCheck[] }
 );
 type Handoff = { brief: CommunicationHandoff; maxFee: string; deadline: number; reviewKey?: Buffer };
-type Step = { handoff: CommunicationHandoff } | { parent: Hex; deadline: number };
+type Step = { handoff: CommunicationHandoff } | { parent: Hex; deadline?: number };
 type FundingTerms = ContractFunctionArgs<typeof escrowAbi, "nonpayable", "open">;
 type Job = {
   id: Hex;
@@ -91,6 +91,7 @@ const showBid = (bid: RankedOffer) => ({
 
 export class NoAvailableSolver extends Error {}
 export class DuplicateRequest extends Error {}
+export class DraftUnavailable extends Error {}
 class AwardSkipped extends Error {
   readonly reason?: ExcludedBid["reason"];
 
@@ -229,6 +230,19 @@ export function createExchange(chain: Chain, bidWindowMs: number, restored?: Exc
 
   function canStartDraft(deadline: number) {
     return Date.now() + bidWindowMs + 5000 < deadline * 1000;
+  }
+
+  function verifiedFields(job: Job | undefined) {
+    const evidence = job?.evidence;
+    if (job?.work.capability === extractCapability && job.status === "paid" && job.policyEvaluated === true &&
+      job.settlement && evidence && "artifact" in evidence && evidence.artifact.kind === "fields") return evidence.artifact;
+  }
+
+  function canDraft(job: Job | undefined) {
+    if (!job || !verifiedFields(job)) return false;
+    const draft = handoffJobs.get(job.id);
+    if (draft) return ["funding_failed", "refunded", "no_match"].includes(draft.status);
+    return !job.handoff || !canStartDraft(job.handoff.deadline);
   }
 
   function scheduleHandoff(job: Job, delay = 0) {
@@ -587,7 +601,10 @@ export function createExchange(chain: Chain, bidWindowMs: number, restored?: Exc
       const followup = step && "handoff" in step ? step.handoff : undefined;
       const upstream = step && "parent" in step ? step : undefined;
       if (followup && !hasProvider(draftingCapability)) throw new NoAvailableSolver();
-      if (upstream && !canStartDraft(upstream.deadline)) throw new NoAvailableSolver();
+      if (upstream?.deadline !== undefined && !canStartDraft(upstream.deadline)) throw new NoAvailableSolver();
+      if (upstream && upstream.deadline === undefined && !canDraft(jobs.get(upstream.parent))) {
+        throw new DraftUnavailable("This extraction already has a draft or an approved handoff in progress.");
+      }
       const nonce = ++nextNonce;
       const work: Work = request.capability === invoiceCapability ?
         { ...request, recipient: getAddress("0x" + keccak256(stringToHex("invoice-recipient:" + nonce)).slice(-40)) } : request;
@@ -609,9 +626,10 @@ export function createExchange(chain: Chain, bidWindowMs: number, restored?: Exc
       const signature = await chain.buyer.signTypedData(typed);
       const authorization = [intent, signature] as const;
       const openedAt = Date.now();
+      const handoffReviewKey = upstream?.deadline !== undefined ? jobs.get(upstream.parent)?.handoff?.reviewKey : undefined;
       const job: Job = {
         id, work, specHash, handoff, parent: upstream?.parent,
-        reviewKey: buyerReview ? (upstream && jobs.get(upstream.parent)?.handoff?.reviewKey) ?? randomBytes(32) : undefined,
+        reviewKey: buyerReview ? handoffReviewKey ?? randomBytes(32) : undefined,
         status: "funding", selection, openedAt, deadline, startBlock: await liveChain?.publicClient.getBlockNumber() ?? 0n,
         budget, funding: "0x", acceptingBids: false, requestId, requestHash,
         pendingOpen: live && step ? authorization : undefined,
@@ -636,19 +654,27 @@ export function createExchange(chain: Chain, bidWindowMs: number, restored?: Exc
     });
   }
 
+  function createDraft(parent: Hex, brief: CommunicationHandoff, maxFee: string, minutes: number, selection: Selection, requestId: string) {
+    const fields = verifiedFields(jobs.get(parent));
+    if (!fields) throw new DraftUnavailable("Drafting needs a completed extraction with verified fields.");
+    return create(draftingWork(brief, fields), maxFee, minutes, selection, requestId, { parent });
+  }
+
   function get(id: Hex) {
     const job = jobs.get(id);
     if (!job) return;
     const draft = handoffJobs.get(id);
     const selectionPending = job.status === "matching" && Boolean(job.ranking) && !job.acceptingBids;
     const showRanking = job.status !== "matching" || selectionPending;
-    const handoff = job.handoff && {
-      maxFee: job.handoff.maxFee, deadline: job.handoff.deadline, id: draft?.id, provider: draft?.winner?.name,
-      status: draft?.status ?? (["refunded", "no_match", "funding_failed"].includes(job.status) ? "skipped" :
-        job.status === "paid" && !canStartDraft(job.handoff.deadline) ? "expired" : "waiting"),
+    const handoff = draft ? {
+      maxFee: dollars(draft.budget), deadline: draft.deadline, id: draft.id, provider: draft.winner?.name, status: draft.status,
+    } : job.handoff && {
+      maxFee: job.handoff.maxFee, deadline: job.handoff.deadline, id: undefined, provider: undefined,
+      status: ["refunded", "no_match", "funding_failed"].includes(job.status) ? "skipped" :
+        job.status === "paid" && !canStartDraft(job.handoff.deadline) ? "expired" : "waiting",
     };
     return {
-      id, status: job.status, capability: job.work.capability, specHash: job.specHash, handoff, parent: job.parent,
+      id, status: job.status, capability: job.work.capability, specHash: job.specHash, handoff, parent: job.parent, canDraft: canDraft(job),
       selection: job.selection, weights: weights[job.selection],
       invoice: job.work.capability === invoiceCapability ? invoice : undefined, maxFee: dollars(job.budget), deadline: job.deadline,
       activities: job.activities, openedAt: job.openedAt, responses: job.bids.size,
@@ -679,10 +705,10 @@ export function createExchange(chain: Chain, bidWindowMs: number, restored?: Exc
   }
 
   return {
-    create, get, refund, review, reviewContext, register, feed, bid, result, snapshot,
+    create, createDraft, get, refund, review, reviewContext, register, feed, bid, result, snapshot,
     list() {
       return Array.from(jobs.values(), ({ id, work, status, openedAt, parent, handoff }) => ({
-        id, capability: work.capability, status, openedAt, step: parent ? "draft" : handoff ? "extract" : undefined,
+        id, capability: work.capability, status, openedAt, step: parent ? "draft" : handoff || handoffJobs.has(id) ? "extract" : undefined,
       }));
     },
     agents() {
