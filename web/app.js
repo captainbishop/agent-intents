@@ -2,7 +2,11 @@ const $ = (id) => document.getElementById(id);
 const form = $("job-form");
 const submit = $("submit");
 const fields = $("job-fields");
+const initialTimeline = $("timeline").innerHTML;
 let currentJob;
+let viewVersion = 0;
+let historyVersion;
+let refreshingHistory = false;
 let lastRender;
 let receiptsFor;
 let reconnecting = false;
@@ -38,6 +42,8 @@ let storagePrefix = "agent-intents.";
 const activeJobKey = () => storagePrefix + "active-job";
 const reviewKeyName = (id) => storagePrefix + "review-key." + id;
 const savedReviewKey = (id) => jobStorage.getItem(reviewKeyName(id));
+const historyPrefix = () => storagePrefix + "job.";
+const jobId = /^0x[\da-f]{64}$/;
 
 const escape = (input) => String(input ?? "").replace(/[&<>"']/g, (key) => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
@@ -60,6 +66,134 @@ async function api(path, options) {
     throw error;
   }
   return data;
+}
+
+function knownJobs() {
+  const prefix = historyPrefix();
+  return Object.keys(jobStorage).flatMap((key) => {
+    if (!key.startsWith(prefix)) return [];
+    const id = key.slice(prefix.length);
+    if (!jobId.test(id)) return [];
+    try {
+      const record = JSON.parse(jobStorage.getItem(key));
+      if (!record || !definitions.has(record.capability) || !Number.isFinite(record.openedAt) ||
+        !Object.hasOwn(phases, record.status)) return [];
+      return [{ ...record, id }];
+    } catch {
+      return [];
+    }
+  }).sort((a, b) => b.openedAt - a.openedAt);
+}
+
+function rememberJob({ id, capability, openedAt, status }) {
+  const key = historyPrefix() + id;
+  const saved = JSON.stringify({ capability, openedAt, status });
+  if (jobStorage.getItem(key) !== saved) jobStorage.setItem(key, saved);
+  if (!activeStatuses.includes(status)) jobStorage.removeItem(reviewKeyName(id));
+}
+
+function renderHistory() {
+  const jobs = knownJobs();
+  $("job-navigation").hidden = jobs.length === 0;
+  $("job-count").textContent = jobs.length === 1 ? "1 job" : jobs.length + " jobs";
+  const version = JSON.stringify([jobs, currentJob]);
+  if (version === historyVersion) return;
+  historyVersion = version;
+
+  const list = $("job-list");
+  const focused = list.contains(document.activeElement) ? document.activeElement.dataset.job : undefined;
+  list.replaceChildren();
+  for (const job of jobs) {
+    const row = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.job = job.id;
+    if (job.id === currentJob) button.setAttribute("aria-current", "true");
+    const label = document.createElement("span");
+    label.textContent = definitions.get(job.capability).title;
+    const time = document.createElement("time");
+    const opened = new Date(job.openedAt);
+    time.dateTime = opened.toISOString();
+    time.textContent = opened.toLocaleString([], { dateStyle: "short", timeStyle: "short" }) + " · #" + job.id.slice(2, 10);
+    label.append(time);
+    const status = document.createElement("span");
+    const [name, tone] = phases[job.status];
+    status.className = "state " + tone;
+    status.textContent = name;
+    button.append(label, status);
+    row.append(button);
+    list.append(row);
+    if (focused === job.id) button.focus({ preventScroll: true });
+  }
+}
+
+async function refreshHistory() {
+  if (refreshingHistory || !$("job-history").open || document.hidden) return;
+  refreshingHistory = true;
+  try {
+    const jobs = knownJobs().filter((job) => job.id !== currentJob && activeStatuses.includes(job.status));
+    for (let offset = 0; offset < jobs.length; offset += 8) {
+      await Promise.all(jobs.slice(offset, offset + 8).map(async ({ id }) => {
+        if (id === currentJob) return;
+        try {
+          const job = await api("/api/intents/" + id);
+          if (id !== currentJob) rememberJob(job);
+        } catch (error) {
+          if (error.status === 404 && id !== currentJob) {
+            jobStorage.removeItem(historyPrefix() + id);
+            jobStorage.removeItem(reviewKeyName(id));
+          }
+        }
+      }));
+    }
+    renderHistory();
+  } finally {
+    refreshingHistory = false;
+  }
+}
+
+function clearJobView() {
+  ++viewVersion;
+  clearTimeout(pollTimer);
+  currentJob = undefined;
+  lastRender = undefined;
+  reviewContext = undefined;
+  restoringJob = false;
+  reconnecting = false;
+  $("timeline").innerHTML = initialTimeline;
+  $("activity-kind").textContent = "Matching, verification, and settlement";
+  $("job-state").textContent = "Ready";
+  $("job-state").className = "state";
+  for (const id of ["outcome", "review-panel", "receipt-actions", "review-error"]) $(id).hidden = true;
+  setFormBusy(false, "Submit intent ");
+  renderHistory();
+}
+
+function setFormBusy(busy, buttonLabel) {
+  fields.disabled = busy;
+  submit.disabled = busy;
+  for (const button of $("category-list").querySelectorAll("button")) button.disabled = busy;
+  submit.firstChild.textContent = buttonLabel;
+}
+
+function openJob(id, restore = false) {
+  const version = ++viewVersion;
+  currentJob = id;
+  lastRender = undefined;
+  restoringJob = restore;
+  jobStorage.setItem(activeJobKey(), id);
+  setFormBusy(true, "Loading job… ");
+  $("review-panel").hidden = true;
+  $("outcome").hidden = true;
+  $("receipt-actions").hidden = true;
+  $("review-error").hidden = true;
+  $("activity-kind").textContent = "Fetching job details";
+  $("job-state").textContent = "Loading";
+  $("job-state").className = "state active";
+  $("timeline").innerHTML = initialTimeline;
+  reconnecting = false;
+  renderHistory();
+  return poll(id, version);
 }
 
 function step(number, title, text, status, extra = "") {
@@ -167,6 +301,8 @@ function showArtifact({ artifact, checks }) {
 }
 
 function render(job) {
+  rememberJob(job);
+  renderHistory();
   const [label, tone, stage] = phases[job.status];
   const state = $("job-state");
   const refundAvailable = job.status === "interrupted" && Date.now() >= job.deadline * 1000;
@@ -286,23 +422,21 @@ function render(job) {
     }
   }
   const busy = activeStatuses.includes(job.status);
-  fields.disabled = busy;
-  submit.disabled = busy;
-  for (const button of $("category-list").querySelectorAll("button")) button.disabled = busy;
-  submit.firstChild.textContent = job.status === "interrupted" ? "Escrow awaiting refund " :
-    job.status === "awaiting_review" ? "Awaiting your review " : busy ? "Intent submitted " : "Submit another intent ";
+  setFormBusy(busy, job.status === "interrupted" ? "Escrow awaiting refund " :
+    job.status === "awaiting_review" ? "Awaiting your review " : busy ? "Intent submitted " : "Submit another intent ");
 }
 
-async function poll(id) {
+async function poll(id, version) {
+  if (version !== viewVersion) return;
   clearTimeout(pollTimer);
   try {
     const job = await api("/api/intents/" + id);
-    if (currentJob !== id) return;
+    if (version !== viewVersion) return;
     if (job.buyerReview && !job.settlement && reviewContext?.id !== id) {
       const key = savedReviewKey(id);
       if (key) {
         const signed = await api("/api/intents/" + id + "/review", { headers: { "X-Review-Key": key } }).catch(() => undefined);
-        if (currentJob !== id) return;
+        if (version !== viewVersion) return;
         if (signed) {
           reviewContext = { id, ...signed };
           lastRender = undefined;
@@ -323,26 +457,22 @@ async function poll(id) {
       setError();
     }
     render(job);
-    if (!activeStatuses.includes(job.status)) jobStorage.removeItem(reviewKeyName(id));
     if (activeStatuses.includes(job.status)) {
-      pollTimer = setTimeout(() => void poll(id), ["interrupted", "awaiting_review"].includes(job.status) ? 1500 : 300);
+      pollTimer = setTimeout(() => void poll(id, version), ["interrupted", "awaiting_review"].includes(job.status) ? 1500 : 300);
     }
   } catch (error) {
-    if (currentJob !== id) return;
+    if (version !== viewVersion) return;
     if (error.status === 404) {
       if (jobStorage.getItem(activeJobKey()) === id) jobStorage.removeItem(activeJobKey());
       jobStorage.removeItem(reviewKeyName(id));
-      currentJob = undefined;
-      restoringJob = false;
-      fields.disabled = false;
-      submit.disabled = false;
-      submit.firstChild.textContent = "Submit intent ";
+      jobStorage.removeItem(historyPrefix() + id);
+      clearJobView();
       setError("This job is unavailable. The local chain may have been restarted.");
       return;
     }
     reconnecting = true;
     setError("Reconnecting to the same job…");
-    pollTimer = setTimeout(() => void poll(id), 1200);
+    pollTimer = setTimeout(() => void poll(id, version), 1200);
   }
 }
 
@@ -366,9 +496,7 @@ form.addEventListener("submit", async (event) => {
   const [whole, cents = ""] = rawFee.split(".");
   const maxFee = Number(whole).toString() + "." + cents.padEnd(2, "0");
   posting = true;
-  fields.disabled = true;
-  submit.disabled = true;
-  submit.firstChild.textContent = "Funding escrow… ";
+  setFormBusy(true, "Funding escrow… ");
   setError();
   try {
     const { id, reviewKey } = await api("/api/intents", {
@@ -378,17 +506,13 @@ form.addEventListener("submit", async (event) => {
         work, maxFee, minutes: Number(terms.get("minutes")), selection: terms.get("selection"),
       }),
     });
-    currentJob = id;
-    jobStorage.setItem(activeJobKey(), id);
     if (reviewKey) jobStorage.setItem(reviewKeyName(id), reviewKey);
-    $("review-error").hidden = true;
-    await poll(id);
+    rememberJob({ id, capability: work.capability, openedAt: Date.now(), status: "matching" });
+    await openJob(id);
     $("activity-title").focus();
   } catch (error) {
     setError(error.message);
-    fields.disabled = false;
-    submit.disabled = false;
-    submit.firstChild.textContent = "Submit intent ";
+    setFormBusy(false, "Submit intent ");
   } finally {
     posting = false;
   }
@@ -397,6 +521,17 @@ form.addEventListener("submit", async (event) => {
 document.addEventListener("click", async (event) => {
   const target = event.target.closest("button");
   if (!target) return;
+  if (target.id === "new-intent" && !posting && !reviewPending) {
+    if (jobStorage.getItem(activeJobKey()) === currentJob) jobStorage.removeItem(activeJobKey());
+    clearJobView();
+    setError();
+    $("capability").focus();
+  }
+  if (target.dataset.job && !posting && !reviewPending && target.dataset.job !== currentJob) {
+    setError();
+    await openJob(target.dataset.job);
+    $("activity-title").focus();
+  }
   if (target.dataset.category && !fields.disabled) {
     $("capability").value = target.dataset.category;
     setError();
@@ -442,16 +577,20 @@ document.addEventListener("click", async (event) => {
     toastTimer = setTimeout(() => { toast.hidden = true; }, 2100);
   }
   if (target.hasAttribute("data-refund") && currentJob) {
+    const id = currentJob;
     target.disabled = true;
     try {
-      const job = await api("/api/intents/" + currentJob + "/refund", { method: "POST" });
-      render(job);
+      const job = await api("/api/intents/" + id + "/refund", { method: "POST" });
+      if (currentJob === id) render(job);
+      else { rememberJob(job); renderHistory(); }
     } catch (error) {
       setError(error.message);
       target.disabled = false;
     }
   }
 });
+
+$("job-history").addEventListener("toggle", () => void refreshHistory());
 
 try {
   const config = await api("/api/catalog");
@@ -497,7 +636,9 @@ try {
   $("cases").value = config.samples[expressionTask].cases.map(({ input, expected }) => input + ", " + expected).join("\n");
   updateTask();
   setInterval(() => {
-    if (!document.hidden) void api("/api/catalog").then((latest) => {
+    if (document.hidden) return;
+    void refreshHistory();
+    void api("/api/catalog").then((latest) => {
       availabilityByTask = latest.availability;
       showAvailability(availabilityByTask[$("capability").value]);
     }, () => showAvailability());
@@ -515,16 +656,13 @@ try {
     value("Circuit", "#" + config.circuitId + " · " + config.gates + " NAND gates") +
     address("Netlist hash", config.netlistHash);
   submit.disabled = false;
+  renderHistory();
   const saved = jobStorage.getItem(activeJobKey());
   if (saved) {
     const previousKey = jobStorage.getItem("agent-intents.review-key");
     if (previousKey && !savedReviewKey(saved)) jobStorage.setItem(reviewKeyName(saved), previousKey);
     if (previousKey) jobStorage.removeItem("agent-intents.review-key");
-    currentJob = saved;
-    restoringJob = true;
-    fields.disabled = true;
-    submit.disabled = true;
-    void poll(saved);
+    if (jobId.test(saved)) void openJob(saved, true);
   }
 } catch (error) {
   setError(error.message);

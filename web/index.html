@@ -28,6 +28,14 @@
       <div class="availability"><span class="signal"></span><span id="availability" aria-live="polite">Connecting to solvers</span></div>
     </section>
 
+    <div class="job-navigation" id="job-navigation" hidden>
+      <details class="network" id="job-history">
+        <summary><span>Your jobs</span><span id="job-count"></span></summary>
+        <ul class="job-list" id="job-list" aria-label="Previously submitted jobs"></ul>
+      </details>
+      <button type="button" class="secondary new-job" id="new-intent">New intent</button>
+    </div>
+
     <div class="workspace">
       <section class="card request-card" aria-labelledby="job-title">
         <div class="card-heading">
