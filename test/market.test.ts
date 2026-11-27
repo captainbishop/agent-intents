@@ -4,7 +4,10 @@ import { test } from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { createPublicClient, createWalletClient, defineChain, http } from "viem";
 import { startApplication } from "../src/server.ts";
+import { bidTypes, leaseTypes, seconds, submitAbi } from "../src/solver-protocol.ts";
+import { extractCapability, identifyArtifact } from "../src/work.ts";
 
 test("a fresh solver joins using its own signature and only a live lease counts", async () => {
   const app = await startApplication({ port: 0, autoSolvers: false });
@@ -38,6 +41,7 @@ test("a fresh solver joins using its own signature and only a live lease counts"
     assert.equal((await register(solver, validUntil - 60)).status, 403);
     assert.equal((await register(solver, validUntil)).status, 200);
     assert.equal((await register(solver, validUntil)).status, 200);
+    assert.equal((await fetch(app.url + "/api/solvers/" + solver.address + "/jobs")).status, 403);
     assert.equal((await getCatalog()).eligible, 1);
   } finally {
     await app.close();
@@ -76,6 +80,60 @@ test("a solver launched outside the coordinator can find, win, and complete the 
     assert.equal(result.settlement.paid, "1.75");
   } finally {
     worker.kill();
+    await app.close();
+  }
+});
+
+test("artifact evidence stays bound to the onchain commitment and wrong work refunds", async () => {
+  const app = await startApplication({ port: 0, bidWindowMs: 1500, autoSolvers: false });
+  try {
+    const get = (path: string) => fetch(app.url + path).then((response) => response.json());
+    const post = (path: string, body: unknown) => fetch(app.url + path, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    const catalog = await get("/api/catalog");
+    const local = defineChain({
+      id: catalog.chainId, name: "Test chain", nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
+      rpcUrls: { default: { http: [catalog.rpcUrl] } },
+    });
+    const solver = privateKeyToAccount(generatePrivateKey());
+    const domain = { name: "AgentIntents", version: "1", chainId: local.id, verifyingContract: catalog.escrow };
+    const terms = { solver: solver.address, name: "Independent Extractor", capability: extractCapability, validUntil: seconds() + 40 };
+    const lease = await solver.signTypedData({
+      domain, types: leaseTypes, primaryType: "SolverLease", message: { ...terms, validUntil: BigInt(terms.validUntil) },
+    });
+    assert.equal((await post("/api/solvers", { ...terms, signature: lease })).status, 200);
+    const opened = await post("/api/intents", {
+      work: { capability: extractCapability, document: "Project: Beacon\nRelease: 5.1\nOwner: Operations" },
+      maxFee: "5.00", minutes: 3,
+    });
+    assert.equal(opened.status, 202);
+    const { id } = await opened.json();
+    const path = "/api/intents/" + id;
+    const deadline = (await get(path)).deadline;
+    const offer = { intentId: id, solver: solver.address, fee: 1_750_000n, etaSeconds: 10, validUntil: BigInt(deadline) };
+    const bid = await solver.signTypedData({ domain, types: bidTypes, primaryType: "Bid", message: offer });
+    assert.equal((await post(path + "/bids", { solver: solver.address, fee: "1750000", etaSeconds: 10, validUntil: deadline, signature: bid })).status, 200);
+    for (let attempt = 0; !(await get(path)).award; attempt++) {
+      if (attempt === 60) assert.fail("The independent extractor did not receive the job.");
+      await wait(100);
+    }
+    const artifact = { kind: "fields", fields: { project: "Beacon", release: "5.1", owner: "Wrong" } } as const;
+    const wallet = createWalletClient({ chain: local, account: solver, transport: http() });
+    const client = createPublicClient({ chain: local, transport: http(), pollingInterval: 80 });
+    const submission = await wallet.writeContract({
+      address: catalog.escrow, abi: submitAbi, functionName: "submit", args: [id, identifyArtifact(id, artifact)],
+    });
+    assert.equal((await client.waitForTransactionReceipt({ hash: submission })).status, "success");
+    const replaced = { ...artifact, fields: { ...artifact.fields, owner: "Operations" } };
+    assert.equal((await post(path + "/results", { submission, artifact: replaced })).status, 409);
+    assert.equal((await post(path + "/results", { submission, artifact })).status, 200);
+    const result = await get(path);
+    assert.equal(result.status, "refunded");
+    assert.equal(result.policyEvaluated, false);
+    assert.equal(result.settlement.paid, "0.00");
+    assert.equal(result.settlement.refunded, "5.00");
+  } finally {
     await app.close();
   }
 });

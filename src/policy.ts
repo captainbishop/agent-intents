@@ -1,7 +1,7 @@
 import type { Hex } from "viem";
 import { bytesToHex, keccak256 } from "viem";
 
-export function buildInvoicePolicy() {
+export function buildAcceptancePolicy() {
   const records: number[] = [];
   const nand = (left: number, right: number) => {
     const signal = 66 + records.length / 7;
@@ -9,7 +9,7 @@ export function buildInvoicePolicy() {
     return signal;
   };
 
-  // Signals 2–33 and 34–65 are the expected and observed cents, low bit first.
+  // Signals 2–33 and 34–65 are the expected and observed values, low bit first.
   let equal = 1;
   for (let i = 0; i < 32; i++) {
     const left = 2 + i;
@@ -24,11 +24,11 @@ export function buildInvoicePolicy() {
   return { netlist, hash: keccak256(netlist), inputBits: 64, outputBits: 1, gates: records.length / 7 };
 }
 
-export function policyInput(expectedCents: number, actualCents: number): Hex {
+export function policyInput(expectedValue: number, actualValue: number): Hex {
   const bytes = new Uint8Array(8);
   const view = new DataView(bytes.buffer);
-  view.setUint32(0, expectedCents, true);
-  view.setUint32(4, actualCents, true);
+  view.setUint32(0, expectedValue, true);
+  view.setUint32(4, actualValue, true);
   return bytesToHex(bytes);
 }
 

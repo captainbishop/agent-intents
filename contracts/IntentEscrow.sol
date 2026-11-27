@@ -19,9 +19,9 @@ contract IntentEscrow is EIP712, ReentrancyGuard {
     enum Status { Unfunded, Open, Awarded, Submitted, Paid, Refunded }
     struct Intent {
         address principal;
-        address recipient;
-        bytes32 invoiceId;
-        uint32 expectedCents;
+
+        bytes32 specHash;
+        uint32 expectedValue;
         uint256 maxFee;
         uint64 deadline;
         uint8 selectionMode;
@@ -37,23 +37,23 @@ contract IntentEscrow is EIP712, ReentrancyGuard {
     }
     struct Job {
         address principal;
-        address recipient;
-        uint32 expectedCents;
+
+        uint32 expectedValue;
         uint64 deadline;
         uint256 maxFee;
         address solver;
         uint256 fee;
-        bytes32 paymentId;
+        bytes32 resultId;
         Status status;
     }
 
     bytes32 private constant INTENT_TYPEHASH = keccak256(
-        "Intent(address principal,address recipient,bytes32 invoiceId,uint32 expectedCents,uint256 maxFee,uint64 deadline,uint8 selectionMode,uint256 nonce,bytes32 policyHash)"
+        "Intent(address principal,bytes32 specHash,uint32 expectedValue,uint256 maxFee,uint64 deadline,uint8 selectionMode,uint256 nonce,bytes32 policyHash)"
     );
     bytes32 private constant BID_TYPEHASH =
         keccak256("Bid(bytes32 intentId,address solver,uint256 fee,uint32 etaSeconds,uint64 validUntil)");
     bytes32 private constant EVIDENCE_TYPEHASH =
-        keccak256("Evidence(bytes32 intentId,bytes32 paymentId,uint32 actualCents)");
+        keccak256("Evidence(bytes32 intentId,bytes32 resultId,uint32 actualValue)");
 
     IERC20 public immutable token;
     address public immutable awarder;
@@ -64,7 +64,7 @@ contract IntentEscrow is EIP712, ReentrancyGuard {
 
     mapping(bytes32 id => Job) public jobs;
     mapping(address principal => mapping(uint256 nonce => bool)) public usedNonces;
-    mapping(bytes32 paymentId => bool) public usedPayments;
+    mapping(bytes32 resultId => bool) public usedResults;
 
     error Unauthorized();
     error InvalidIntent();
@@ -74,10 +74,10 @@ contract IntentEscrow is EIP712, ReentrancyGuard {
     error InvalidState();
     error Expired();
 
-    event IntentOpened(bytes32 indexed id, address indexed principal, uint256 maxFee, uint8 selectionMode);
+    event IntentOpened(bytes32 indexed id, address indexed principal, uint256 maxFee, uint8 selectionMode, bytes32 specHash);
     event SolverAwarded(bytes32 indexed id, address indexed solver, uint256 fee);
-    event ResultSubmitted(bytes32 indexed id, bytes32 indexed paymentId);
-    event PolicyEvaluated(bytes32 indexed id, uint256 indexed circuitId, uint32 actualCents, bool accepted);
+    event ResultSubmitted(bytes32 indexed id, bytes32 indexed resultId);
+    event PolicyEvaluated(bytes32 indexed id, uint256 indexed circuitId, uint32 actualValue, bool accepted);
     event JobClosed(bytes32 indexed id, uint256 paid, uint256 refunded);
 
     constructor(IERC20 token_, address awarder_, address verifier_, ITapeOutProcessor processor_, uint256 circuitId_, bytes32 netlistHash)
@@ -95,11 +95,11 @@ contract IntentEscrow is EIP712, ReentrancyGuard {
         policyHash = keccak256(abi.encode(address(processor_), circuitId_, netlistHash));
     }
 
-    /// @notice Lock the signed fee cap and open bidding for an invoice.
+    /// @notice Lock the signed fee cap and open bidding for a job.
     function open(Intent calldata intent, bytes calldata signature) external nonReentrant returns (bytes32 id) {
         if (
-            intent.maxFee == 0 || intent.expectedCents == 0 || intent.principal == address(0)
-            || intent.recipient == address(0) || intent.deadline <= block.timestamp || intent.selectionMode > 2
+            intent.maxFee == 0 || intent.expectedValue == 0 || intent.principal == address(0)
+            || intent.specHash == bytes32(0) || intent.deadline <= block.timestamp || intent.selectionMode > 2
             || intent.policyHash != policyHash || usedNonces[intent.principal][intent.nonce]
         ) revert InvalidIntent();
 
@@ -109,18 +109,18 @@ contract IntentEscrow is EIP712, ReentrancyGuard {
         usedNonces[intent.principal][intent.nonce] = true;
         jobs[id] = Job({
             principal: intent.principal,
-            recipient: intent.recipient,
-            expectedCents: intent.expectedCents,
+
+            expectedValue: intent.expectedValue,
             deadline: intent.deadline,
             maxFee: intent.maxFee,
             solver: address(0),
             fee: 0,
-            paymentId: bytes32(0),
+            resultId: bytes32(0),
             status: Status.Open
         });
 
         token.safeTransferFrom(intent.principal, address(this), intent.maxFee);
-        emit IntentOpened(id, intent.principal, intent.maxFee, intent.selectionMode);
+        emit IntentOpened(id, intent.principal, intent.maxFee, intent.selectionMode, intent.specHash);
     }
 
     /// @notice Award a live, signed bid within the buyer's fee and time limits.
@@ -141,35 +141,35 @@ contract IntentEscrow is EIP712, ReentrancyGuard {
         emit SolverAwarded(bid.intentId, bid.solver, bid.fee);
     }
 
-    /// @notice Record the payment log identified by the selected solver.
-    function submit(bytes32 id, bytes32 paymentId) external {
+    /// @notice Record the evidence commitment from the selected solver.
+    function submit(bytes32 id, bytes32 resultId) external {
         Job storage job = jobs[id];
         if (job.status != Status.Awarded) revert InvalidState();
         if (msg.sender != job.solver) revert Unauthorized();
         if (block.timestamp >= job.deadline) revert Expired();
-        if (paymentId == bytes32(0)) revert InvalidEvidence();
+        if (resultId == bytes32(0)) revert InvalidEvidence();
         job.status = Status.Submitted;
-        job.paymentId = paymentId;
-        emit ResultSubmitted(id, paymentId);
+        job.resultId = resultId;
+        emit ResultSubmitted(id, resultId);
     }
 
-    /// @notice Evaluate the attested amount in TapeOut and close escrow in the same transaction.
-    function settle(bytes32 id, uint32 actualCents, bytes calldata signature) external nonReentrant {
+    /// @notice Evaluate the attested result in TapeOut and close escrow in the same transaction.
+    function settle(bytes32 id, uint32 actualValue, bytes calldata signature) external nonReentrant {
         Job storage job = jobs[id];
         if (job.status != Status.Submitted) revert InvalidState();
         if (block.timestamp >= job.deadline) revert Expired();
 
-        bytes32 proof = _hashTypedDataV4(keccak256(abi.encode(EVIDENCE_TYPEHASH, id, job.paymentId, actualCents)));
+        bytes32 proof = _hashTypedDataV4(keccak256(abi.encode(EVIDENCE_TYPEHASH, id, job.resultId, actualValue)));
         if (!SignatureChecker.isValidSignatureNow(verifier, proof, signature)) revert Unauthorized();
 
         bytes memory result = processor.eval{gas: 3_500_000}(circuitId, bytes.concat(
-            _littleEndian(job.expectedCents), _littleEndian(actualCents)
+            _littleEndian(job.expectedValue), _littleEndian(actualValue)
         ));
         if (result.length != 1 || uint8(result[0]) > 1) revert InvalidPolicy();
-        bool accepted = result[0] == 0x01 && !usedPayments[job.paymentId];
-        emit PolicyEvaluated(id, circuitId, actualCents, accepted);
+        bool accepted = result[0] == 0x01 && !usedResults[job.resultId];
+        emit PolicyEvaluated(id, circuitId, actualValue, accepted);
 
-        if (accepted) usedPayments[job.paymentId] = true;
+        if (accepted) usedResults[job.resultId] = true;
         _close(id, job, accepted);
     }
 

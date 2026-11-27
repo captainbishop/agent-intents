@@ -9,6 +9,8 @@ let reconnecting = false;
 let pollTimer;
 let toastTimer;
 let posting = false;
+let restoringJob = false;
+let availabilityByTask = {};
 
 const phases = {
   matching: ["Finding solvers", "active", 0],
@@ -20,6 +22,14 @@ const phases = {
   interrupted: ["Interrupted", "warning", -1],
 };
 const priorities = { balanced: "Balanced", lowest_fee: "Favor lower fees", fastest: "Favor faster delivery" };
+const invoiceTask = "invoice.reconcile";
+const extractTask = "data.extract.json";
+const expressionTask = "code.implement.expression";
+const taskCopy = {
+  [invoiceTask]: ["Reconcile a stablecoin payment", "Payment amount must equal the invoice total."],
+  [extractTask]: ["Turn a source document into JSON", "All three fields must match the source text."],
+  [expressionTask]: ["Deliver an expression that passes tests", "The expression must return the expected result for every test."],
+};
 
 const escape = (input) => String(input ?? "").replace(/[&<>"']/g, (key) => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
@@ -58,6 +68,56 @@ function showAvailability(count) {
   if (label.textContent !== text) label.textContent = text;
 }
 
+function updateTask() {
+  const capability = $("capability").value;
+  $("invoice-input").hidden = capability !== invoiceTask;
+  $("payment-scenario").hidden = capability !== invoiceTask;
+  $("extract-input").hidden = capability !== extractTask;
+  $("expression-input").hidden = capability !== expressionTask;
+  $("task-description").textContent = taskCopy[capability][0];
+  $("acceptance-rule").textContent = taskCopy[capability][1];
+  showAvailability(availabilityByTask[capability]);
+}
+
+function workFromForm(terms) {
+  const capability = terms.get("capability");
+  if (capability === invoiceTask) return { capability, scenario: terms.get("scenario") };
+  if (capability === extractTask) return { capability, document: terms.get("document") };
+  const brief = String(terms.get("brief")).trim();
+  const lines = String(terms.get("cases")).trim().split(/\r?\n/);
+  if (!brief || lines.length < 2 || lines.length > 12) throw new Error("Add a brief and 2–12 test cases.");
+  const cases = lines.map((line) => {
+    const match = /^\s*(-?\d+)\s*,\s*(-?\d+)\s*$/.exec(line);
+    if (!match) throw new Error("Enter an input and expected integer on each line, separated by a comma.");
+    const [input, expected] = match.slice(1).map(Number);
+    if ([input, expected].some((value) => !Number.isSafeInteger(value) || Math.abs(value) > 1000000)) {
+      throw new Error("Use test values between −1,000,000 and 1,000,000.");
+    }
+    return { input, expected };
+  });
+  if (new Set(cases.map(({ input }) => input)).size !== cases.length) throw new Error("Use each input only once.");
+  return { capability: expressionTask, brief, cases };
+}
+
+$("capability").addEventListener("change", () => { setError(); updateTask(); });
+
+function showArtifact({ artifact, checks }) {
+  if (artifact.kind === "fields") {
+    const records = checks.map((check) => value(
+      check.label.charAt(0).toUpperCase() + check.label.slice(1),
+      artifact.fields[check.label] + (check.passed ? "" : " · Does not match"),
+    )).join("");
+    return '<dl class="work-output" aria-label="Extracted fields">' + records + '</dl>';
+  }
+  const rows = checks.map((check) => '<tr><td>' + escape(check.input) + '</td><td>' +
+    escape(check.expected) + '</td><td>' + escape(check.observed ?? "No value") + '</td><td class="' +
+    (check.passed ? 'passed">Passed' : 'failed">Failed') + '</td></tr>').join("");
+  return '<div class="work-output"><table class="result-table" aria-label="Expression test results"><thead><tr>' +
+    '<th scope="col">Input</th><th scope="col">Expected</th><th scope="col">Observed</th><th scope="col">Result</th>' +
+    '</tr></thead><tbody>' + rows + '</tbody></table><details><summary>View expression instructions</summary><pre>' +
+    escape(JSON.stringify(artifact.instructions, null, 2)) + '</pre></details></div>';
+}
+
 function render(job) {
   const [label, tone, stage] = phases[job.status];
   const state = $("job-state");
@@ -69,6 +129,7 @@ function render(job) {
   if (state.textContent !== label) $("announcement").textContent = label;
   state.textContent = label;
   state.className = "state " + tone;
+  $("activity-kind").textContent = taskCopy[job.capability][0];
 
   const replies = job.responses === 1 ? "1 bid received" : job.responses + " bids received";
   const bids = job.bids.length ? '<div class="bid-list">' + job.bids.map((bid) => {
@@ -89,10 +150,15 @@ function render(job) {
     job.winner ? escape(job.winner.name) + " scored highest for “" + escape(priorities[job.selection]) + "”." :
     "Matching ranks eligible bids by “" + escape(priorities[job.selection]) + "”.";
   const weights = '<p class="ranking-note">Fee ' + job.weights.fee + '% · Speed ' + job.weights.speed + '% · Track record ' + job.weights.reliability + '%</p>';
-  const verifyText = job.evidence ? amount(job.evidence.actual) + " observed · " + amount(job.invoice.expected) + " expected." :
-    "The verifier checks the receipt against the invoice.";
-  const settlementText = job.settlement ? (job.policyEvaluated === true ? "Circuit accepted the payment amount." :
-    job.policyEvaluated === false ? "Circuit rejected the payment amount." : "Escrow returned the budget.") :
+  const isInvoice = job.capability === invoiceTask;
+  const checks = job.evidence?.checks;
+  const verifyText = !job.evidence ? "The verifier checks the work against the signed acceptance rule." : isInvoice ?
+    amount(job.evidence.actual) + " observed · " + amount(job.invoice.expected) + " expected." :
+    checks.filter((check) => check.passed).length + " of " + checks.length +
+    (job.capability === extractTask ? " fields matched the source." : " tests passed.");
+  const output = checks && job.settlement ? showArtifact(job.evidence) : "";
+  const settlementText = job.settlement ? (job.policyEvaluated === true ? "Circuit accepted the submitted result." :
+    job.policyEvaluated === false ? "Circuit rejected the submitted result." : "Escrow returned the budget.") :
     "The circuit decision determines payout or refund.";
   const completed = [Boolean(job.award), Boolean(job.award), job.policyEvaluated !== undefined, Boolean(job.settlement)];
   const stopped = job.status === "no_match" || job.status === "interrupted" ||
@@ -103,7 +169,7 @@ function render(job) {
   $("timeline").innerHTML =
     step(1, "Find available solvers", matchText, stepStatus(0), bids) +
     step(2, "Award the job", awardText, stepStatus(1), job.winner ? weights : "") +
-    step(3, "Verify the transfer", verifyText, stepStatus(2)) +
+    step(3, "Verify the result", verifyText, stepStatus(2), output) +
     step(4, "Settle escrow", settlementText, stepStatus(3));
 
   const outcome = $("outcome");
@@ -111,8 +177,8 @@ function render(job) {
   outcome.hidden = !job.settlement && job.status !== "interrupted";
   if (job.settlement) {
     outcome.className = "outcome" + (isPaid ? "" : " warning");
-    const outcomeTitle = isPaid ? "Invoice matched" : job.status === "no_match" ? "No eligible bid" :
-      job.policyEvaluated === false ? "Payment amount differs" : "Escrow refunded";
+    const outcomeTitle = isPaid ? (isInvoice ? "Invoice matched" : "Work accepted") : job.status === "no_match" ? "No eligible bid" :
+      job.policyEvaluated === false ? (isInvoice ? "Payment amount differs" : "Acceptance rule failed") : "Escrow refunded";
     const outcomeDescription = isPaid ? escape(job.winner.name) + " was paid. " + amount(job.settlement.refunded) + " returned to buyer." :
       "The full fee budget was returned to the buyer.";
     outcome.innerHTML = '<div><strong>' + outcomeTitle + '</strong><p>' + outcomeDescription +
@@ -133,9 +199,11 @@ function render(job) {
   }
   const entries = {
     intent: ["Intent ID", job.id],
+    specification: ["Signed specification hash", job.specHash],
     funding: ["Funding transaction", job.funding],
     award: ["Award transaction", job.award],
     payment: ["Payment transaction", job.evidence?.transaction],
+    submitted: ["Submission transaction", job.evidence?.submission],
     settlement: ["Settlement transaction", job.settlement?.transaction],
   };
   for (const [key, [entryLabel, hash]] of Object.entries(entries)) {
@@ -156,6 +224,11 @@ async function poll(id) {
   try {
     const job = await api("/api/intents/" + id);
     if (currentJob !== id) return;
+    if (restoringJob) {
+      $("capability").value = job.capability;
+      updateTask();
+      restoringJob = false;
+    }
     if (reconnecting) {
       reconnecting = false;
       setError();
@@ -169,6 +242,7 @@ async function poll(id) {
     if (error.status === 404) {
       sessionStorage.removeItem("agent-intents.active-job");
       currentJob = undefined;
+      restoringJob = false;
       fields.disabled = false;
       submit.disabled = false;
       submit.firstChild.textContent = "Submit intent ";
@@ -185,6 +259,13 @@ form.addEventListener("submit", async (event) => {
   event.preventDefault();
   if (posting || fields.disabled) return;
   const terms = new FormData(form);
+  let work;
+  try {
+    work = workFromForm(terms);
+  } catch (error) {
+    setError(error.message);
+    return;
+  }
   const rawFee = String(terms.get("maxFee")).trim();
   if (!/^\d{1,2}(?:\.\d{1,2})?$/.test(rawFee) || Number(rawFee) === 0) {
     setError("Enter a max fee from $0.01 to $99.99.");
@@ -203,7 +284,7 @@ form.addEventListener("submit", async (event) => {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        scenario: terms.get("scenario"), maxFee, minutes: Number(terms.get("minutes")), selection: terms.get("selection"),
+        work, maxFee, minutes: Number(terms.get("minutes")), selection: terms.get("selection"),
       }),
     });
     currentJob = id;
@@ -249,9 +330,16 @@ document.addEventListener("click", async (event) => {
 
 try {
   const config = await api("/api/catalog");
-  showAvailability(config.eligible);
+  availabilityByTask = config.availability;
+  $("document").value = config.samples[extractTask];
+  $("brief").value = config.samples[expressionTask].brief;
+  $("cases").value = config.samples[expressionTask].cases.map(({ input, expected }) => input + ", " + expected).join("\n");
+  updateTask();
   setInterval(() => {
-    if (!document.hidden) void api("/api/catalog").then((latest) => showAvailability(latest.eligible), () => showAvailability());
+    if (!document.hidden) void api("/api/catalog").then((latest) => {
+      availabilityByTask = latest.availability;
+      showAvailability(availabilityByTask[$("capability").value]);
+    }, () => showAvailability());
   }, 2500);
   $("invoice-ref").textContent = config.invoice.reference;
   $("invoice-vendor").textContent = config.invoice.vendor;
@@ -269,6 +357,7 @@ try {
   const saved = sessionStorage.getItem("agent-intents.active-job");
   if (saved) {
     currentJob = saved;
+    restoringJob = true;
     fields.disabled = true;
     submit.disabled = true;
     void poll(saved);

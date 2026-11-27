@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { createPublicClient, http, isAddress, keccak256, parseAbi } from "viem";
-import { buildInvoicePolicy, evaluateLocalNetlist, policyInput } from "../src/policy.ts";
+import { buildAcceptancePolicy, evaluateLocalNetlist, policyInput } from "../src/policy.ts";
 
-const policy = buildInvoicePolicy();
+const policy = buildAcceptancePolicy();
 if (process.argv.includes("--emit")) {
   console.log(JSON.stringify(policy, null, 2));
 } else {
@@ -10,7 +10,7 @@ if (process.argv.includes("--emit")) {
   const processor = reference ? "0x3219771F4934e4B93e06F971fB491B3b472Ef089" : process.env.TAPEOUT_PROCESSOR;
   const circuitId = reference ? "1" : process.env.TAPEOUT_CIRCUIT_ID;
   if (!processor || !isAddress(processor) || !circuitId || !/^[1-9]\d*$/.test(circuitId)) {
-    throw new Error("Set TAPEOUT_PROCESSOR and TAPEOUT_CIRCUIT_ID for the published invoice policy. Use --emit to print the netlist.");
+    throw new Error("Set TAPEOUT_PROCESSOR and TAPEOUT_CIRCUIT_ID for the published acceptance policy. Use --emit to print the netlist.");
   }
   const client = createPublicClient({ transport: http(process.env.XLAYER_RPC_URL ?? "https://rpc.xlayer.tech") });
   const abi = parseAbi([
@@ -35,7 +35,7 @@ if (process.argv.includes("--emit")) {
     console.log("Matched " + cases.length + " X Layer reference vectors at block " + blockNumber + " for " + processor + " circuit #" + id);
   } else {
     assert.deepEqual(info, [64, 1, 0, policy.gates], "Circuit metadata");
-    assert.equal(keccak256(netlist), policy.hash, "Published netlist matches the tested invoice policy");
+    assert.equal(keccak256(netlist), policy.hash, "Published netlist matches the tested acceptance policy");
     for (const [expected, actual, output] of [
       [12500, 12500, "0x01"],
       [12500, 11750, "0x00"],

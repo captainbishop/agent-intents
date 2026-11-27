@@ -10,12 +10,14 @@ import { z } from "zod";
 import type { Hex } from "viem";
 import { getAddress } from "viem";
 import { projectRoot, startChain } from "./chain.ts";
-import { createExchange, invoice } from "./exchange.ts";
-import { invoiceCapability, leaseSchema, offerSchema, resultSchema } from "./solver-protocol.ts";
+import { createExchange } from "./exchange.ts";
+import { feedProofSchema, leaseSchema, offerSchema, resultSchema } from "./solver-protocol.ts";
 import { selectionModes } from "./selection.ts";
+import { extractCapability, expressionCapability, invoice, invoiceCapability, sampleWork, scenarioSchema, validWork, workRequestSchema } from "./work.ts";
 
 const requestSchema = z.object({
-  scenario: z.enum(["matched", "short"]),
+  scenario: scenarioSchema.optional(),
+  work: workRequestSchema.optional(),
   maxFee: z.string().regex(/^(?:0|[1-9][0-9]?)\.[0-9]{2}$/).refine((value) => value !== "0.00"),
   minutes: z.number().int().min(1).max(120),
   selection: z.enum(selectionModes).default("balanced"),
@@ -41,7 +43,7 @@ async function readJson(request: IncomingMessage): Promise<unknown> {
   for await (const chunk of request) {
     const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string);
     size += bytes.length;
-    if (size > 4096) throw new Error("Request is too large.");
+    if (size > 8192) throw new Error("Request is too large.");
     chunks.push(bytes);
   }
   return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
@@ -86,6 +88,7 @@ export async function startApplication({ port = 4176, bidWindowMs = 3000, xlayer
           processor: chain.processor, circuitId: chain.circuitId.toString(), gates: chain.policy.gates, netlistHash: chain.policy.hash,
           processorSource: chain.processorSource, publication: chain.publication,
           capability: invoiceCapability, rpcUrl: chain.rpcUrl, token: chain.token, forkBlock: chain.forkBlock?.toString(),
+          samples: sampleWork, availability: exchange.availability,
         });
       }
       if (method === "POST" && path === "/api/solvers") {
@@ -96,16 +99,26 @@ export async function startApplication({ port = 4176, bidWindowMs = 3000, xlayer
       }
       const solverFeed = /^\/api\/solvers\/(0x[\da-f]{40})\/jobs$/i.exec(path);
       if (method === "GET" && solverFeed) {
-        const jobs = exchange.feed(getAddress(solverFeed[1].toLowerCase()));
+        const proof = feedProofSchema.safeParse({
+          validUntil: Number(request.headers["x-solver-expires"]), signature: request.headers["x-solver-proof"],
+        });
+        if (!proof.success) return json(response, 403, { error: "Provide a signed feed request." });
+        const jobs = await exchange.feed(getAddress(solverFeed[1].toLowerCase()), proof.data.validUntil, proof.data.signature);
         return jobs ? json(response, 200, jobs) : json(response, 403, { error: "Refresh the solver lease." });
       }
       if (method === "POST" && path === "/api/intents") {
         const body = await readJson(request).catch(() => undefined);
         const input = requestSchema.safeParse(body);
         if (!input.success) {
-          return json(response, 400, { error: "Choose a payment example, enter a budget from $0.01 to $99.99, and allow 1–120 minutes." });
+          return json(response, 400, { error: "Choose a supported task, enter a budget from $0.01 to $99.99, and allow 1–120 minutes." });
         }
-        const id = await exchange.create(input.data.scenario, input.data.maxFee, input.data.minutes, input.data.selection);
+        const { scenario, work: requested, maxFee, minutes, selection } = input.data;
+        const work = requested ?? (scenario ? { capability: invoiceCapability, scenario } as const : undefined);
+        if (!work || (scenario && requested)) return json(response, 400, { error: "Provide one task specification." });
+        if (!validWork(work)) {
+          return json(response, 400, { error: "Use exactly one nonempty Project, Release, and Owner line." });
+        }
+        const id = await exchange.create(work, maxFee, minutes, selection);
         return json(response, 202, { id });
       }
       const match = /^\/api\/intents\/(0x[\da-f]{64})(?:\/(refund|bids|results))?$/.exec(path);
@@ -123,7 +136,7 @@ export async function startApplication({ port = 4176, bidWindowMs = 3000, xlayer
         }
         if (method === "POST" && match[2] === "results") {
           const evidence = resultSchema.safeParse(await readJson(request).catch(() => undefined));
-          if (!evidence.success) return json(response, 400, { error: "Provide the submitted transfer reference." });
+          if (!evidence.success) return json(response, 400, { error: "Provide the submission transaction and a valid result." });
           if (!await exchange.result(id, evidence.data)) return json(response, 409, { error: "Evidence does not match an awarded submission." });
           return json(response, 200, { received: true });
         }
@@ -159,9 +172,9 @@ export async function startApplication({ port = 4176, bidWindowMs = 3000, xlayer
   }
   if (autoSolvers) {
     const profiles = [
-      ["Ledger Scout", "2.40", "40", "logs"],
-      ["Receipt Atlas", "3.10", "6", "receipts"],
-      ["Chain Indexer", "1.60", "100", "transactions"],
+      ["Ledger Scout", "2.40", "40", "logs", [invoiceCapability, extractCapability].join(",")],
+      ["Receipt Atlas", "3.10", "6", "receipts", [invoiceCapability, expressionCapability].join(",")],
+      ["Chain Indexer", "1.60", "100", "transactions", [invoiceCapability, extractCapability, expressionCapability].join(",")],
     ];
     const solverEnvironment: NodeJS.ProcessEnv = {};
     for (const key of ["SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG"]) {
@@ -176,9 +189,13 @@ export async function startApplication({ port = 4176, bidWindowMs = 3000, xlayer
       child.on("exit", (code) => { if (code !== 0) failures.push(profile[0] + " exited before startup"); });
       demoSolvers.push(child);
     }
+    const ready = () => {
+      const counts = exchange.availability;
+      return counts[invoiceCapability] >= 3 && counts[extractCapability] >= 2 && counts[expressionCapability] >= 2;
+    };
     const readyBy = Date.now() + (xlayerFork ? 45000 : 12000);
-    while (exchange.eligible < profiles.length && !failures.length && Date.now() < readyBy) await wait(100);
-    if (exchange.eligible < profiles.length) {
+    while (!ready() && !failures.length && Date.now() < readyBy) await wait(100);
+    if (!ready()) {
       await close();
       throw new Error("The sample solver processes did not join. " + failures.join(" "));
     }

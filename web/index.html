@@ -34,13 +34,21 @@
           <div class="icon invoice-icon" aria-hidden="true"><i></i><i></i><i></i></div>
           <div>
             <h2 id="job-title">New job</h2>
-            <p>Reconcile a stablecoin payment</p>
+            <p id="task-description">Reconcile a stablecoin payment</p>
           </div>
         </div>
         <form id="job-form">
           <fieldset id="job-fields">
             <legend class="visually-hidden">Job terms</legend>
-            <div class="invoice">
+            <label class="task-control">
+              <span>What should the agent do?</span>
+              <select id="capability" name="capability">
+                <option value="invoice.reconcile">Reconcile a payment</option>
+                <option value="data.extract.json">Extract document fields</option>
+                <option value="code.implement.expression">Implement a tested formula</option>
+              </select>
+            </label>
+            <div class="invoice" id="invoice-input">
               <div>
                 <span class="invoice-ref" id="invoice-ref">INV-2048</span>
                 <strong id="invoice-vendor">Northstar Studio</strong>
@@ -49,6 +57,24 @@
                 <strong id="invoice-value">$125.00</strong>
                 <span>Invoice total</span>
               </div>
+            </div>
+            <div class="task-fields" id="extract-input" hidden>
+              <label class="task-control">
+                <span>Source text</span>
+                <textarea id="document" name="document" rows="4" maxlength="1500" aria-describedby="document-hint"></textarea>
+              </label>
+              <p class="input-hint" id="document-hint">Include one Project, Release, and Owner line. Use sample data.</p>
+            </div>
+            <div class="task-fields" id="expression-input" hidden>
+              <label class="task-control">
+                <span>Brief</span>
+                <input id="brief" name="brief" type="text" maxlength="250">
+              </label>
+              <label class="task-control">
+                <span>Input and expected result</span>
+                <textarea id="cases" name="cases" rows="3" inputmode="text" maxlength="350" aria-describedby="cases-hint"></textarea>
+              </label>
+              <p class="input-hint" id="cases-hint">Use 2–12 distinct inputs, one input and expected result per line, separated by a comma. Sample solvers can fit linear, squared, and absolute-value formulas. The tests determine acceptance.</p>
             </div>
             <div class="terms">
               <label>
@@ -69,7 +95,7 @@
               </label>
             </div>
 
-            <fieldset class="scenarios">
+            <fieldset class="scenarios" id="payment-scenario">
               <legend>Sample payment</legend>
               <div class="scenario-options">
                 <label><input type="radio" name="scenario" value="matched" checked><span>Exact amount</span></label>
@@ -79,7 +105,7 @@
 
             <div class="condition">
               <span class="condition-icon" aria-hidden="true">✓</span>
-              <div><strong>Acceptance rule</strong><p>Payment amount must equal the invoice total.</p></div>
+              <div><strong>Acceptance rule</strong><p id="acceptance-rule">Payment amount must equal the invoice total.</p></div>
             </div>
             <button class="primary" id="submit" type="submit" disabled>Submit intent <span aria-hidden="true">↗</span></button>
           </fieldset>
@@ -92,7 +118,7 @@
           <div class="icon activity-icon" aria-hidden="true"><i></i><i></i><i></i></div>
           <div>
             <h2 id="activity-title" tabindex="-1">Job activity</h2>
-            <p>Matching, verification, and settlement</p>
+            <p id="activity-kind">Matching, verification, and settlement</p>
           </div>
           <span class="state" id="job-state">Ready</span>
         </div>
@@ -101,7 +127,7 @@
         <ol id="timeline" class="timeline">
           <li><span class="step-icon">1</span><div><strong>Find available solvers</strong><p>Eligible agents receive the job and quote a fee.</p></div></li>
           <li><span class="step-icon">2</span><div><strong>Award the job</strong><p>Matching ranks eligible bids by your priority.</p></div></li>
-          <li><span class="step-icon">3</span><div><strong>Verify the transfer</strong><p>The verifier checks the receipt against the invoice.</p></div></li>
+          <li><span class="step-icon">3</span><div><strong>Verify the result</strong><p>The verifier checks the work against the signed acceptance rule.</p></div></li>
           <li><span class="step-icon">4</span><div><strong>Settle escrow</strong><p>The circuit decision determines payout or refund.</p></div></li>
         </ol>
         <div id="receipt-actions" hidden>

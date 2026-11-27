@@ -5,9 +5,13 @@ import {
 } from "viem";
 import type { Address, Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { bidTypes, identifyPayment, invoiceCapability, leaseTypes, seconds, submitAbi, submittedEvent, transferEvent } from "../src/solver-protocol.ts";
+import { bidTypes, feedTypes, identifyPayment, leaseTypes, matchesOpenedReceipt, seconds, submitAbi, submittedEvent, transferEvent } from "../src/solver-protocol.ts";
+import type { SolverResult } from "../src/solver-protocol.ts";
+import { capabilitySchema, identifyArtifact, invoiceCapability, solveArtifact, workCommitment } from "../src/work.ts";
+import type { Work } from "../src/work.ts";
 
-const [coordinator, name = "Independent Solver", fee = "2.75", eta = "25", strategy = "logs"] = process.argv.slice(2);
+const [coordinator, name = "Independent Solver", fee = "2.75", eta = "25", strategy = "logs", advertised = invoiceCapability] = process.argv.slice(2);
+const capabilityList = [...new Set(advertised.split(","))].map((item) => capabilitySchema.parse(item));
 const etaSeconds = Number(eta);
 if (!coordinator || !/^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(coordinator)
   || !name.trim() || name.length > 60 || !/^\d{1,2}\.\d{2}$/.test(fee) || !Number(fee)
@@ -23,17 +27,15 @@ const quotedFee = parseUnits(fee, 6);
 
 type Catalog = { rpcUrl: string; chainId: number; token: Address; escrow: Address };
 type QueueItem = {
-  id: Hex; state: "open" | "awarded"; capability: typeof invoiceCapability; recipient: Address;
-  startBlock: string; endBlock: string; deadline: number; maxFee: string;
+  id: Hex; state: "open" | "awarded"; work: Work;
+  funding: Hex; startBlock: string; endBlock?: string; deadline: number; maxFee: string;
 };
-type Result = { transaction: Hex; logIndex: number; submission: Hex };
 
-async function request(path: string, body?: unknown) {
+async function request(path: string, body?: unknown, headers: Record<string, string> = {}) {
   return fetch(coordinator + path, {
     signal: AbortSignal.timeout(35000),
-    ...(body === undefined ? {} : {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-    }),
+    headers: body === undefined ? headers : { ...headers, "Content-Type": "application/json" },
+    ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
   });
 }
 
@@ -52,19 +54,27 @@ const client = createPublicClient({ chain, transport, pollingInterval: 100 });
 const wallet = createWalletClient({ chain, transport, account: signer });
 const domain = { name: "AgentIntents", version: "1", chainId: catalog.chainId, verifyingContract: getAddress(catalog.escrow) };
 const bids = new Map<Hex, number>();
-const submissions = new Map<Hex, { result: Result; expires: number }>();
+const submissions = new Map<Hex, { result: SolverResult; expires: number }>();
+const committedSpecs = new Map<Hex, Hex>();
 const transferAbi = parseAbi(["function transfer(address to, uint256 amount) returns (bool)"]);
 let nextHeartbeat = 0;
 let leaseRequest: Promise<void> | undefined;
+let feedHeaders: Record<string, string> = {};
 
 async function register() {
   const validUntil = seconds() + 45;
-  const terms = { solver, name: name.trim(), capability: invoiceCapability };
-  const signature = await signer.signTypedData({
-    domain, types: leaseTypes, primaryType: "SolverLease", message: { ...terms, validUntil: BigInt(validUntil) },
+  await Promise.all(capabilityList.map(async (capability) => {
+    const terms = { solver, name: name.trim(), capability };
+    const signature = await signer.signTypedData({
+      domain, types: leaseTypes, primaryType: "SolverLease", message: { ...terms, validUntil: BigInt(validUntil) },
+    });
+    const response = await request("/api/solvers", { ...terms, validUntil, signature });
+    if (!response.ok) throw new Error("Coordinator declined the signed availability lease");
+  }));
+  const feedSignature = await signer.signTypedData({
+    domain, types: feedTypes, primaryType: "SolverFeed", message: { solver, validUntil: BigInt(validUntil) },
   });
-  const response = await request("/api/solvers", { ...terms, validUntil, signature });
-  if (!response.ok) throw new Error("Coordinator declined the signed availability lease");
+  feedHeaders = { "X-Solver-Expires": String(validUntil), "X-Solver-Proof": feedSignature };
   nextHeartbeat = seconds() + 12;
 }
 
@@ -73,8 +83,20 @@ function refreshLease() {
   return leaseRequest;
 }
 
+async function verifiedWork(job: QueueItem) {
+  const hash = workCommitment(job.work);
+  const previous = committedSpecs.get(job.id);
+  if (previous) return previous === hash;
+  const receipt = await client.getTransactionReceipt({ hash: job.funding });
+  if (!matchesOpenedReceipt(receipt, catalog.escrow, job.id, hash)) return false;
+  committedSpecs.set(job.id, hash);
+  return true;
+}
+
 async function quote(job: QueueItem) {
   if (bids.has(job.id) || quotedFee > BigInt(job.maxFee) || seconds() + etaSeconds + 1 >= job.deadline) return;
+  if (job.work.capability !== invoiceCapability && !solveArtifact(job.work)) return;
+  if (!await verifiedWork(job)) return;
   const offer = { intentId: job.id, solver, fee: quotedFee, etaSeconds, validUntil: BigInt(job.deadline) };
   const signature = await signer.signTypedData({ domain, types: bidTypes, primaryType: "Bid", message: offer });
   const response = await request("/api/intents/" + job.id + "/bids", {
@@ -84,10 +106,12 @@ async function quote(job: QueueItem) {
 }
 
 async function discoverPayment(job: QueueItem) {
+  if (job.work.capability !== invoiceCapability || job.endBlock === undefined) return;
+  const { recipient } = job.work;
   const fromBlock = BigInt(job.startBlock);
   const toBlock = BigInt(job.endBlock);
   if (strategy === "logs") {
-    const logs = await client.getLogs({ address: catalog.token, event: transferEvent, args: { to: job.recipient }, fromBlock, toBlock });
+    const logs = await client.getLogs({ address: catalog.token, event: transferEvent, args: { to: recipient }, fromBlock, toBlock });
     const match = logs.find((log) => log.transactionHash && log.logIndex !== null);
     if (match?.transactionHash && match.logIndex !== null) return { transaction: match.transactionHash, logIndex: match.logIndex };
     return;
@@ -100,14 +124,14 @@ async function discoverPayment(job: QueueItem) {
         if (!tx.to || !isAddressEqual(tx.to, catalog.token)) continue;
         try {
           const call = decodeFunctionData({ abi: transferAbi, data: tx.input });
-          if (!isAddressEqual(call.args[0], job.recipient)) continue;
+          if (!isAddressEqual(call.args[0], recipient)) continue;
         } catch {
           continue;
         }
       }
       const receipt = await client.getTransactionReceipt({ hash: tx.hash });
       const match = parseEventLogs({ abi: [transferEvent], eventName: "Transfer", logs: receipt.logs })
-        .find((log) => isAddressEqual(log.address, catalog.token) && isAddressEqual(log.args.to, job.recipient));
+        .find((log) => isAddressEqual(log.address, catalog.token) && isAddressEqual(log.args.to, recipient));
       if (match) return { transaction: tx.hash, logIndex: match.logIndex };
     }
   }
@@ -116,14 +140,17 @@ async function discoverPayment(job: QueueItem) {
 async function deliver(job: QueueItem) {
   let record = submissions.get(job.id);
   if (!record) {
-    const evidence = await discoverPayment(job);
+    if (!await verifiedWork(job)) return;
+    const artifact = job.work.capability === invoiceCapability ? undefined : solveArtifact(job.work);
+    const evidence = job.work.capability === invoiceCapability ? await discoverPayment(job) : artifact ? { artifact } : undefined;
     if (!evidence) return;
-    const paymentId = identifyPayment(evidence.transaction, evidence.logIndex);
+    const resultId = "artifact" in evidence ? identifyArtifact(job.id, evidence.artifact) :
+      identifyPayment(evidence.transaction, evidence.logIndex);
     const existing = await client.getLogs({
-      address: catalog.escrow, event: submittedEvent, args: { id: job.id, paymentId }, fromBlock: BigInt(job.startBlock),
+      address: catalog.escrow, event: submittedEvent, args: { id: job.id, resultId }, fromBlock: BigInt(job.startBlock),
     });
     const submission = existing[0]?.transactionHash ?? await wallet.writeContract({
-      address: catalog.escrow, abi: submitAbi, functionName: "submit", args: [job.id, paymentId],
+      address: catalog.escrow, abi: submitAbi, functionName: "submit", args: [job.id, resultId],
     });
     record = { result: { ...evidence, submission }, expires: job.deadline };
     submissions.set(job.id, record);
@@ -148,11 +175,11 @@ console.log(name + " · " + solver);
 while (!shuttingDown) {
   try {
     if (seconds() >= nextHeartbeat) await refreshLease();
-    const feedResponse = await request("/api/solvers/" + solver + "/jobs");
+    const feedResponse = await request("/api/solvers/" + solver + "/jobs", undefined, feedHeaders);
     if (feedResponse.status === 403) { nextHeartbeat = 0; }
     if (feedResponse.ok) {
       const jobs = await feedResponse.json() as QueueItem[];
-      const eligible = jobs.filter((job) => job.capability === invoiceCapability);
+      const eligible = jobs.filter((job) => capabilityList.includes(job.work.capability));
       await Promise.all(eligible.filter((job) => job.state === "open").map((job) => quote(job).catch(reportRetry)));
       for (const job of eligible.filter((job) => job.state === "awarded")) await deliver(job).catch(reportRetry);
     }

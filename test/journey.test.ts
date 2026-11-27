@@ -7,10 +7,14 @@ before(async () => { app = await startApplication({ port: 0, bidWindowMs: 850 })
 after(async () => { await app?.close(); });
 
 async function submit(scenario: string, maxFee = "5.00", selection?: string) {
+  return submitJob({ scenario, maxFee, selection, minutes: 3 });
+}
+
+async function submitJob(terms: object) {
   const response = await fetch(app.url + "/api/intents", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ scenario, maxFee, minutes: 3, selection }),
+    body: JSON.stringify(terms),
   });
   assert.equal(response.status, 202);
   const { id } = await response.json();
@@ -31,6 +35,33 @@ test("a buyer posts one job, three solvers bid, and the contract pays only the c
   assert.equal(result.settlement.paid, "2.40");
   assert.equal(result.settlement.refunded, "2.60");
   assert.match(result.settlement.transaction, /^0x[\da-f]{64}$/i);
+});
+
+test("document extraction buys a verified JSON result from only solvers that advertised it", async () => {
+  const job = await submitJob({
+    work: { capability: "data.extract.json", document: "Project: Beacon\nRelease: 5.1\nOwner: Operations" },
+    maxFee: "5.00", minutes: 3,
+  });
+  assert.equal(job.status, "paid");
+  assert.equal(job.capability, "data.extract.json");
+  assert.equal(job.bids.length, 2);
+  assert.equal(job.bids.some((bid: { name: string }) => bid.name === "Receipt Atlas"), false);
+  assert.deepEqual(job.evidence.artifact, { kind: "fields", fields: { project: "Beacon", release: "5.1", owner: "Operations" } });
+  assert.equal(job.evidence.checks.every((check: { passed: boolean }) => check.passed), true);
+  assert.match(job.specHash, /^0x[\da-f]{64}$/);
+});
+
+test("a code solver delivers a bounded expression for the buyer's own test cases", async () => {
+  const job = await submitJob({
+    work: { capability: "code.implement.expression", brief: "Return the square of the input plus two.",
+      cases: [{ input: 2, expected: 6 }, { input: -3, expected: 11 }, { input: 4, expected: 18 }] },
+    maxFee: "5.00", minutes: 3,
+  });
+  assert.equal(job.status, "paid");
+  assert.equal(job.bids.length, 2);
+  assert.equal(job.bids.some((bid: { name: string }) => bid.name === "Ledger Scout"), false);
+  assert.equal(job.evidence.artifact.kind, "program");
+  assert.equal(job.evidence.checks.filter((check: { passed: boolean }) => check.passed).length, 3);
 });
 
 test("a short transfer returns the whole fee budget after the circuit rejects it", async () => {

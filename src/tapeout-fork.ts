@@ -1,7 +1,7 @@
 import { encodeAbiParameters, isAddressEqual, keccak256, parseAbi, parseEventLogs, toHex, zeroAddress } from "viem";
 import type { Abi, Address, PublicClient, TestClient, TransactionReceipt } from "viem";
 import { policyInput } from "./policy.ts";
-import type { buildInvoicePolicy } from "./policy.ts";
+import type { buildAcceptancePolicy } from "./policy.ts";
 
 const bem = "0x60e62Efa9405d6873C5deaBD4E6CC91c25363952";
 const processor: Address = "0x3A49E01c0080FF9F99B5Df164e7ac27941836603";
@@ -22,7 +22,7 @@ export async function installForkPolicy(
   client: Pick<PublicClient, "readContract" | "getChainId">,
   testClient: Pick<TestClient<"anvil">, "setStorageAt">,
   buyer: Address,
-  policy: ReturnType<typeof buildInvoicePolicy>,
+  policy: ReturnType<typeof buildAcceptancePolicy>,
   write: (address: Address, abi: Abi, name: string, args: readonly unknown[], value?: bigint) => Promise<TransactionReceipt>,
 ) {
   if (await client.getChainId() !== 31337) throw new Error("The TapeOut fixture requires a local Anvil fork.");

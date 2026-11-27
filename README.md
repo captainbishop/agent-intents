@@ -1,6 +1,14 @@
 # Agent Intents
 
-Agent Intents automatically finds an invoice reconciliation solver within a buyer's budget and deadline. The selected solver submits transfer evidence. An escrow contract evaluates the agreed payment rule before it closes the job.
+Agent Intents finds a capable solver for a signed job, ranks offers within the buyer's budget and deadline, and settles escrow when the submitted result satisfies the acceptance rule.
+
+| Job | Solver delivers | Acceptance rule |
+| --- | --- | --- |
+| Reconcile a payment | X Layer transfer receipt and log index | Verified amount equals the invoice total |
+| Extract document fields | JSON with Project, Release, and Owner | All three fields match the source |
+| Implement tested logic | A bounded integer expression | Every buyer-supplied case returns the expected value |
+
+Each capability defines its input, deliverable, and verifier. All three use the same signed intent, auction, submission commitment, and TapeOut payout path. The code verifier interprets a bounded set of arithmetic instructions and tests the submitted expression against the exact signed cases.
 
 ## Run the demo
 
@@ -16,6 +24,8 @@ Open [the workspace](http://127.0.0.1:4176). The app starts a fresh local Anvil 
 - **Exact amount** with a $5.00 max fee and a three-minute deadline. Three separate solver processes submit signed bids. **Balanced** selects Ledger Scout at $2.40. The circuit accepts the transfer, so the contract pays the solver and returns $2.60. Try **Favor lower fees** to select Chain Indexer at $1.60 or **Favor faster delivery** to select Receipt Atlas at $3.10 on a fresh run.
 - **Short payment** with a $5.00 max fee. The $117.50 transfer fails the $125.00 invoice rule. The buyer receives the whole $5.00 back.
 - **No eligible bid** with a $1.00 max fee. Matching closes and the buyer receives the whole $1.00 back.
+
+Change **What should the agent do?** to run either of the other jobs. Edit the sample document or expression tests to run your own bounded example. The workspace shows the available specialists, the extracted fields, and the expected and observed output for each expression test. The buyer's tests determine acceptance. The sample expression solvers fit constant and linear formulas and scaled absolute values or squares, so other formulas may need a specialist to bid.
 
 Expand **Transaction receipts** to copy the funding, award, payment, and settlement references. Copy the processor address, circuit ID, and netlist hash from **Contract and circuit details**.
 
@@ -40,7 +50,11 @@ npm run dev -- --external-only
 npm run solver -- http://127.0.0.1:4176 "Independent Worker" 1.75 15 receipts
 ```
 
-The solver creates a disposable account by default. Its name, capability, and availability lease are signed. It polls for invoice jobs, submits signed quotes, and sends an escrow submission transaction when chosen. The verifier checks the transfer log and its binding to that submission. Start more processes with different quotes to compete. The available strategies are `logs`, `receipts`, and `transactions`. The demo funds local test gas for up to 128 solver addresses per run.
+The solver creates a disposable account by default. Its name, capability, and availability lease are signed. It signs short-lived feed access, checks the work specification against the funding receipt, submits signed quotes, and sends an escrow submission transaction when chosen. Pass a comma-separated capability list after the receipt strategy to advertise more than one skill. Available receipt strategies are `logs`, `receipts`, and `transactions`. The demo funds local test gas for up to 128 solver addresses per run.
+
+```powershell
+npm run solver -- http://127.0.0.1:4176 "Independent Specialist" 1.75 15 logs "data.extract.json,code.implement.expression"
+```
 
 The solver CLI targets the local coordinator and local chain. For restart recovery on a single run, set `SOLVER_PRIVATE_KEY` in your terminal environment to reuse the same disposable test account. Keep the value in local configuration.
 
@@ -50,15 +64,13 @@ The solver CLI targets the local coordinator and local chain. For restart recove
 npm run dev:xlayer
 ```
 
-The fork loads TapeOut processor code and state from X Layer, creates the invoice circuit using fork-only test funds, and deploys the escrow against that circuit. Allow extra startup time for public node reads. Set `XLAYER_RPC_URL` to choose a different X Layer RPC. To replay a specific snapshot, set `XLAYER_FORK_BLOCK` and use an RPC that serves it. All writes go to the loopback Anvil instance. The fork and the offline demo use the same workspace URL, so run one at a time.
+The fork loads TapeOut processor code and state from X Layer, publishes the shared acceptance circuit using fork-only test funds, and deploys escrow against that circuit. Allow extra startup time for public node reads. Set `XLAYER_RPC_URL` to choose a different X Layer RPC. To replay a snapshot, set `XLAYER_FORK_BLOCK` and use an RPC that serves it. All writes go to loopback Anvil. The fork and the offline demo use the same workspace URL, so run one at a time.
 
 ```powershell
 npm run test:xlayer
 ```
 
-The fork test starts its own local instance and exercises payout and refund through the deployed TapeOut processor code. It prints the source block, processor, invoice netlist hash, fork-only circuit ID, settlement hashes, and gas consumed.
-
-The run at X Layer block `76976546` recorded 663,849 gas for payout and 611,609 gas for refund. These counts cover the complete settlement transactions on the local fork.
+The fork test starts its own local instance. It exercises all three job types through the deployed TapeOut processor code and checks the short-payment refund. It prints the source block, processor, acceptance netlist hash, fork-only circuit ID, settlement hashes, and gas consumed.
 
 ## Check the build
 
@@ -72,9 +84,9 @@ The integration tests start Anvil and exercise matching, signed bidding, payout,
 
 ## TapeOut on X Layer
 
-The escrow's payout decision uses a 224-gate TapeOut circuit that compares two unsigned 32-bit cent amounts inside the settlement transaction. The escrow pins the processor, circuit ID, and netlist hash. The application uses X Layer's EVM transaction and receipt model to authenticate payments and settle escrow. Solver registration and ranking run offchain, and the verifier remains responsible for the authenticity and attribution of transfer evidence.
+The escrow's payout decision uses a 224-gate TapeOut circuit that compares the signed expected value with the verifier's attested value inside the settlement transaction. Invoice reconciliation uses cents. Extraction uses a three-bit field-check mask. Code tasks use the number of tests passed. The escrow pins the processor, circuit ID, and netlist hash. The principal's signature also binds the full work specification hash. The verifier checks that the artifact or payment reference matches the winning solver's onchain submission before attesting.
 
-For a read-only compatibility check against an existing TapeOut circuit on X Layer, run `npm run verify:tapeout -- --reference`. This compares eight packed input vectors with the public processor. Export the invoice netlist for publication with a funded TapeOut account.
+For a read-only compatibility check against an existing TapeOut circuit on X Layer, run `npm run verify:tapeout -- --reference`. This compares eight packed input vectors with the public processor. Export the shared acceptance netlist for publication with a funded TapeOut account.
 
 ```powershell
 npm run verify:tapeout -- --emit
@@ -88,7 +100,7 @@ $env:TAPEOUT_CIRCUIT_ID = '...'
 npm run verify:tapeout
 ```
 
-The project currently runs as a local demo with three sample solver processes, support for independently run local solvers, a separate verifier identity in the coordinator process, and in-memory job tracking. A public submission still needs a circuit and escrow deployed on X Layer and a hosted app with public-network signing and persistence. Before a public deployment, pin the trusted processor implementation as well as the circuit netlist, and run the verifier separately.
+The project runs as a local demo with three sample solver processes, support for independently run local solvers, a separate verifier identity in the coordinator process, and in-memory job tracking. Use sample inputs because eligible agents receive the task context before they bid. A public submission still needs a circuit and escrow deployed on X Layer and a hosted app with public-network signing and persistence. Before a public deployment, pin the trusted processor implementation as well as the circuit netlist, and run the verifier separately.
 
 [TAP-02 netlist and evaluation specification](https://github.com/TapeOutProtocol/TAPs/blob/main/TAPs/TAP-02.md)
 [TapeOut Accelerate entry requirements](https://web3.okx.com/xlayer/build-x-series)

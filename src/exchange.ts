@@ -3,18 +3,17 @@ import { BaseError, ContractFunctionRevertedError, getAddress, hashTypedData, is
 import type { Address, Hex, LocalAccount } from "viem";
 import { RevertedTransaction, escrowAbi, evidenceTypes, intentTypes } from "./chain.ts";
 import type { startChain } from "./chain.ts";
-import { bidTypes, identifyPayment, invoiceCapability, leaseTypes, seconds, transferEvent } from "./solver-protocol.ts";
+import { bidTypes, feedTypes, identifyPayment, leaseTypes, matchesOpenedReceipt, seconds, transferEvent } from "./solver-protocol.ts";
 import type { SolverLease, SolverOffer, SolverResult } from "./solver-protocol.ts";
 import { rankOffers, selectionModes, weights } from "./selection.ts";
 import type { Selection, TrackRecord } from "./selection.ts";
-
-export const invoice = { reference: "INV-2048", vendor: "Northstar Studio", expected: "125.00", expectedCents: 12500 };
+import { capabilities, checkArtifact, identifyArtifact, invoice, invoiceCapability, targetValue, workCommitment } from "./work.ts";
+import type { Artifact, Capability, Work, WorkCheck, WorkRequest } from "./work.ts";
 const baseUnitsPerCent = 10000n;
 const dollars = (amount: bigint) => (amount / 1000000n).toString() + "." + (amount % 1000000n / baseUnitsPerCent).toString().padStart(2, "0");
 
 type Chain = Awaited<ReturnType<typeof startChain>>;
 type JobStatus = "matching" | "awarded" | "verifying" | "paid" | "refunded" | "no_match" | "interrupted";
-type Scenario = "matched" | "short";
 type Activity = { kind: JobStatus; time: number };
 type Offer = {
   name: string;
@@ -27,11 +26,15 @@ type Offer = {
 };
 type RankedOffer = Offer & { score: number; history: TrackRecord };
 type Settlement = { paid: string; refunded: string; transaction: Hex; gasUsed: string };
+type VerifiedEvidence = { resultId: Hex; submission: Hex } & (
+  { transaction: Hex; logIndex: number; actual: string } |
+  { artifact: Artifact; checks: WorkCheck[] }
+);
 type Job = {
   id: Hex;
-  recipient: Address;
+  work: Work;
+  specHash: Hex;
   status: JobStatus;
-  scenario: Scenario;
   selection: Selection;
   openedAt: number;
   deadline: number;
@@ -48,7 +51,7 @@ type Job = {
   ranking?: RankedOffer[];
   winner?: RankedOffer;
   award?: Hex;
-  evidence?: SolverResult & { actual: string };
+  evidence?: VerifiedEvidence;
   policyEvaluated?: boolean;
   settlement?: Settlement;
 };
@@ -61,16 +64,18 @@ const showBid = (bid: RankedOffer) => ({
 
 export function createExchange(chain: Chain, bidWindowMs: number) {
   const jobs = new Map<Hex, Job>();
-  const registry = new Map<Address, Profile>();
+  const registry = new Map<Address, Map<Capability, Profile>>();
   const funding = new Map<Address, Promise<void>>();
-  const trackRecords = new Map<Address, TrackRecord>();
+  const trackRecords = new Map<Capability, Map<Address, TrackRecord>>(
+    capabilities.map((capability) => [capability, new Map()]),
+  );
   let nextNonce = 0n;
   let acceptanceQueue = Promise.resolve();
 
-  const available = (solver: Address, now = seconds()) => {
-    const profile = registry.get(solver);
-    return profile?.capability === invoiceCapability && profile.validUntil > now ? profile : undefined;
-  };
+  function available(solver: Address, capability: Capability, now = seconds()) {
+    const profile = registry.get(solver)?.get(capability);
+    return profile && profile.validUntil > now ? profile : undefined;
+  }
 
   async function register(lease: SolverLease) {
     const { solver, name, capability, validUntil, signature } = lease;
@@ -90,19 +95,28 @@ export function createExchange(chain: Chain, bidWindowMs: number) {
     }
     await fund;
     if (validUntil <= seconds()) return false;
-    if (validUntil > (registry.get(solver)?.validUntil ?? 0)) registry.set(solver, { name, capability, validUntil });
+    const profiles = registry.get(solver) ?? new Map<Capability, Profile>();
+    if (validUntil > (profiles.get(capability)?.validUntil ?? 0)) profiles.set(capability, { name, capability, validUntil });
+    registry.set(solver, profiles);
     return true;
   }
 
-  function feed(solver: Address) {
-    if (!available(solver)) return;
+  async function feed(solver: Address, validUntil: number, signature: Hex) {
+    const now = seconds();
+    if (validUntil <= now || validUntil > now + 60) return;
+    if (!capabilities.some((capability) => available(solver, capability))) return;
+    const valid = await verifyTypedData({
+      address: solver, domain: chain.domain, types: feedTypes, primaryType: "SolverFeed",
+      message: { solver, validUntil: BigInt(validUntil) }, signature,
+    }).catch(() => false);
+    if (!valid) return;
     return Array.from(jobs.values()).flatMap((job) => {
-      const isOpen = job.status === "matching" && job.acceptingBids;
+      const isOpen = job.status === "matching" && job.acceptingBids && available(solver, job.work.capability);
       const isWinner = job.winner?.solver === solver && (job.status === "awarded" || job.status === "interrupted");
-      if (job.searchEnd === undefined || job.deadline <= seconds() || !(isOpen || isWinner)) return [];
+      if (job.deadline <= seconds() || !(isOpen || isWinner)) return [];
       return [{
-        id: job.id, state: isOpen ? "open" : "awarded", capability: invoiceCapability,
-        recipient: job.recipient, startBlock: job.startBlock.toString(), endBlock: job.searchEnd.toString(),
+        id: job.id, state: isOpen ? "open" : "awarded", capability: job.work.capability, work: job.work,
+        funding: job.funding, startBlock: job.startBlock.toString(), endBlock: job.searchEnd?.toString(),
         deadline: job.deadline, maxFee: job.budget.toString(),
       }];
     });
@@ -110,7 +124,7 @@ export function createExchange(chain: Chain, bidWindowMs: number) {
 
   async function bid(id: Hex, offer: SolverOffer) {
     const job = jobs.get(id);
-    const profile = available(offer.solver);
+    const profile = job && available(offer.solver, job.work.capability);
     const now = seconds();
     if (!job?.acceptingBids || !profile || offer.fee > job.budget || offer.fee % baseUnitsPerCent !== 0n
       || offer.validUntil <= now || offer.validUntil > job.deadline || now + offer.etaSeconds >= job.deadline) return false;
@@ -146,38 +160,54 @@ export function createExchange(chain: Chain, bidWindowMs: number) {
     if (evaluation) job.policyEvaluated = evaluation.args.accepted;
     if (job.winner) {
       const solver = job.winner.solver;
-      const record = trackRecords.get(solver) ?? { verified: 0, resolved: 0 };
-      trackRecords.set(solver, { verified: record.verified + (evaluation ? 1 : 0), resolved: record.resolved + 1 });
+      const records = trackRecords.get(job.work.capability);
+      const record = records?.get(solver) ?? { verified: 0, resolved: 0 };
+      const verified = Boolean(evaluation && (job.work.capability === invoiceCapability || evaluation.args.accepted));
+      records?.set(solver, { verified: record.verified + Number(verified), resolved: record.resolved + 1 });
     }
     return closed.args.paid > 0n;
   }
 
-  async function verifyResult(job: Job, result: SolverResult, solver: Address) {
-    const paymentId = identifyPayment(result.transaction, result.logIndex);
-    const [submission, receipt] = await Promise.all([
-      chain.publicClient.getTransactionReceipt({ hash: result.submission }).catch(() => undefined),
-      chain.publicClient.getTransactionReceipt({ hash: result.transaction }).catch(() => undefined),
-    ]);
-    if (submission?.status !== "success" || receipt?.status !== "success") return false;
-    const event = parseEventLogs({ abi: escrowAbi, eventName: "ResultSubmitted", logs: submission.logs })
-      .find((log) => isAddressEqual(log.address, chain.escrow) && log.args.id === job.id && log.args.paymentId === paymentId);
-    if (!event || !isAddressEqual(submission.from, solver) || job.searchEnd === undefined
-      || receipt.blockNumber < job.startBlock || receipt.blockNumber > job.searchEnd) return false;
+  async function verifyPayment(job: Job, result: Extract<SolverResult, { transaction: Hex }>) {
+    if (job.work.capability !== invoiceCapability || job.searchEnd === undefined) return;
+    const receipt = await chain.publicClient.getTransactionReceipt({ hash: result.transaction }).catch(() => undefined);
+    if (receipt?.status !== "success" || receipt.blockNumber < job.startBlock || receipt.blockNumber > job.searchEnd) return;
     const log = receipt.logs.find((entry) => entry.logIndex === result.logIndex);
-    if (!log || !isAddressEqual(log.address, chain.token)) return false;
+    if (!log || !isAddressEqual(log.address, chain.token)) return;
     const transfer = parseEventLogs({ abi: [transferEvent], eventName: "Transfer", logs: [log] })[0];
-    if (!transfer) return false;
+    if (!transfer) return;
     const value = transfer.args.value;
-    if (!isAddressEqual(transfer.args.to, job.recipient) || value % baseUnitsPerCent !== 0n || value / baseUnitsPerCent > 0xffffffffn) return false;
+    if (!isAddressEqual(transfer.args.to, job.work.recipient) || value % baseUnitsPerCent !== 0n || value / baseUnitsPerCent > 0xffffffffn) return;
+    return { value: Number(value / baseUnitsPerCent), details: { ...result, actual: dollars(value) } };
+  }
 
-    job.evidence = { ...result, actual: dollars(value) };
+  async function verifyResult(job: Job, result: SolverResult, resultId: Hex, solver: Address) {
+    const getReceipt = (hash: Hex) => chain.publicClient.getTransactionReceipt({ hash }).catch(() => undefined);
+    const [submission, fundingReceipt] = await Promise.all([getReceipt(result.submission), getReceipt(job.funding)]);
+    if (submission?.status !== "success" || !isAddressEqual(submission.from, solver)
+      || !matchesOpenedReceipt(fundingReceipt, chain.escrow, job.id, workCommitment(job.work))) return false;
+    const event = parseEventLogs({ abi: escrowAbi, eventName: "ResultSubmitted", logs: submission.logs })
+      .find((log) => isAddressEqual(log.address, chain.escrow) && log.args.id === job.id && log.args.resultId === resultId);
+    if (!event) return false;
+
+    let actualValue: number;
+    if ("artifact" in result) {
+      const evaluation = checkArtifact(job.work, result.artifact);
+      if (!evaluation) return false;
+      actualValue = evaluation.value;
+      job.evidence = { ...result, resultId, checks: evaluation.checks };
+    } else {
+      const evaluation = await verifyPayment(job, result);
+      if (!evaluation) return false;
+      actualValue = evaluation.value;
+      job.evidence = { ...evaluation.details, resultId };
+    }
     update(job, "verifying");
     await wait(300);
-    const actualCents = Number(value / baseUnitsPerCent);
     const signature = await chain.verifier.signTypedData({
-      domain: chain.domain, types: evidenceTypes, primaryType: "Evidence", message: { intentId: job.id, paymentId, actualCents },
+      domain: chain.domain, types: evidenceTypes, primaryType: "Evidence", message: { intentId: job.id, resultId, actualValue },
     });
-    const paid = await closeJob(job, "settle", chain.verifier, [job.id, actualCents, signature]);
+    const paid = await closeJob(job, "settle", chain.verifier, [job.id, actualValue, signature]);
     update(job, paid ? "paid" : "refunded");
     return true;
   }
@@ -185,16 +215,17 @@ export function createExchange(chain: Chain, bidWindowMs: number) {
   async function result(id: Hex, submission: SolverResult) {
     const job = jobs.get(id);
     if (!job?.winner) return false;
-    if (job.settlement) return job.evidence?.submission === submission.submission &&
-      job.evidence.transaction === submission.transaction && job.evidence.logIndex === submission.logIndex;
+    const resultId = "artifact" in submission ? identifyArtifact(id, submission.artifact) :
+      identifyPayment(submission.transaction, submission.logIndex);
+    const matches = () => job.evidence?.submission === submission.submission && job.evidence.resultId === resultId;
+    if (job.settlement) return matches();
     if (job.deadline <= seconds()) return false;
     if (job.verification) {
       await job.verification;
-      return job.evidence?.submission === submission.submission &&
-        job.evidence.transaction === submission.transaction && job.evidence.logIndex === submission.logIndex;
+      return Boolean(job.settlement && matches());
     }
     if (job.status !== "awarded" && job.status !== "interrupted") return false;
-    job.verification = verifyResult(job, submission, job.winner.solver).catch((error: unknown) => {
+    job.verification = verifyResult(job, submission, resultId, job.winner.solver).catch((error: unknown) => {
       handleFailure(job, error);
       throw error;
     }).finally(() => { job.verification = undefined; });
@@ -213,9 +244,10 @@ export function createExchange(chain: Chain, bidWindowMs: number) {
     if (job.settlement || job.refundPromise) return;
     const now = seconds();
     const eligible = (offer: Offer, at: number) =>
-      available(offer.solver, at) && offer.validUntil > at && at + offer.etaSeconds < job.deadline;
+      available(offer.solver, job.work.capability, at) && offer.validUntil > at && at + offer.etaSeconds < job.deadline;
     const candidates = Array.from(job.bids.values()).filter((offer) => eligible(offer, now));
-    job.ranking = rankOffers(candidates, job.selection, job.budget, job.deadline - now, trackRecords);
+    job.ranking = rankOffers(candidates, job.selection, job.budget, job.deadline - now,
+      trackRecords.get(job.work.capability) ?? new Map());
     while (job.ranking.length && !job.refundPromise) {
       const winner = job.ranking[0];
       if (eligible(winner, seconds())) {
@@ -240,16 +272,18 @@ export function createExchange(chain: Chain, bidWindowMs: number) {
     }
   }
 
-  async function create(scenario: Scenario, maxFee: string, minutes: number, selection: Selection) {
+  async function create(request: WorkRequest, maxFee: string, minutes: number, selection: Selection) {
     const accepted = acceptanceQueue.then(async () => {
       if (jobs.size >= 100) throw new Error("Demo session is full. Restart it to run more requests.");
       const nonce = ++nextNonce;
-      const recipient = getAddress("0x" + keccak256(stringToHex("invoice-recipient:" + nonce)).slice(-40));
+      const work: Work = request.capability === invoiceCapability ?
+        { ...request, recipient: getAddress("0x" + keccak256(stringToHex("invoice-recipient:" + nonce)).slice(-40)) } : request;
+      const specHash = workCommitment(work);
       const deadline = seconds() + minutes * 60;
       const budget = BigInt(maxFee.replace(".", "")) * baseUnitsPerCent;
       const intent = {
-        principal: chain.buyer.address, recipient, invoiceId: keccak256(stringToHex(invoice.reference + ":" + nonce)),
-        expectedCents: invoice.expectedCents, maxFee: budget, deadline: BigInt(deadline),
+        principal: chain.buyer.address, specHash,
+        expectedValue: targetValue(work), maxFee: budget, deadline: BigInt(deadline),
         selectionMode: selectionModes.indexOf(selection), nonce, policyHash: chain.policyHash,
       };
       const typed = { domain: chain.domain, types: intentTypes, primaryType: "Intent", message: intent } as const;
@@ -259,7 +293,7 @@ export function createExchange(chain: Chain, bidWindowMs: number) {
       const fundingReceipt = await chain.write(chain.coordinator, chain.escrow, escrowAbi, "open", [intent, signature]);
       const openedAt = Date.now();
       const job: Job = {
-        id, recipient, status: "matching", scenario, selection, openedAt, deadline, startBlock: fundingReceipt.blockNumber,
+        id, work, specHash, status: "matching", selection, openedAt, deadline, startBlock: fundingReceipt.blockNumber,
         budget, funding: fundingReceipt.transactionHash, acceptingBids: false,
         activities: [{ kind: "matching", time: openedAt }], bids: new Map(),
       };
@@ -267,9 +301,11 @@ export function createExchange(chain: Chain, bidWindowMs: number) {
       job.expiryTimer = setTimeout(() => { void refund(id).catch((error: unknown) => handleFailure(job, error)); },
         Math.max(0, deadline * 1000 - Date.now() + 1100)).unref();
       void (async () => {
-        const actual = scenario === "matched" ? 125000000n : 117500000n;
-        const fixture = await chain.write(chain.payer, chain.token, chain.tokenAbi, "transfer", [recipient, actual]);
-        job.searchEnd = fixture.blockNumber;
+        if (work.capability === invoiceCapability) {
+          const actual = work.scenario === "matched" ? 125000000n : 117500000n;
+          const fixture = await chain.write(chain.payer, chain.token, chain.tokenAbi, "transfer", [work.recipient, actual]);
+          job.searchEnd = fixture.blockNumber;
+        }
         job.acceptingBids = true;
         await award(job);
       })().catch((error: unknown) => handleFailure(job, error));
@@ -283,11 +319,12 @@ export function createExchange(chain: Chain, bidWindowMs: number) {
     const job = jobs.get(id);
     if (!job) return;
     return {
-      id, status: job.status, scenario: job.scenario, selection: job.selection, weights: weights[job.selection],
-      invoice, maxFee: dollars(job.budget), deadline: job.deadline,
+      id, status: job.status, capability: job.work.capability, specHash: job.specHash,
+      selection: job.selection, weights: weights[job.selection],
+      invoice: job.work.capability === invoiceCapability ? invoice : undefined, maxFee: dollars(job.budget), deadline: job.deadline,
       activities: job.activities, openedAt: job.openedAt, responses: job.bids.size,
       bids: job.status === "matching" ? [] : (job.ranking ?? []).map(showBid),
-      winner: job.winner && showBid(job.winner), award: job.award, funding: job.funding, recipient: job.recipient,
+      winner: job.winner && showBid(job.winner), award: job.award, funding: job.funding,
       policyEvaluated: job.policyEvaluated, evidence: job.evidence, settlement: job.settlement,
     };
   }
@@ -312,7 +349,12 @@ export function createExchange(chain: Chain, bidWindowMs: number) {
 
   return {
     create, get, refund, register, feed, bid, result,
-    get eligible() { return Array.from(registry.keys()).filter((solver) => available(solver)).length; },
+    get eligible() { return Array.from(registry.keys()).filter((solver) => capabilities.some((capability) => available(solver, capability))).length; },
+    get availability() {
+      return Object.fromEntries(capabilities.map((capability) => [
+        capability, Array.from(registry.keys()).filter((solver) => available(solver, capability)).length,
+      ]));
+    },
     stop() { for (const job of jobs.values()) clearTimeout(job.expiryTimer); },
   };
 }

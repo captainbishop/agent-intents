@@ -15,10 +15,10 @@
 }
 * { box-sizing: border-box; }
 body { margin: 0; min-width: 280px; }
-button, input, select { font: inherit; }
+button, input, select, textarea { font: inherit; }
 button { cursor: pointer; }
 button:disabled { cursor: wait; opacity: .7; }
-button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible { outline: 3px solid #8d7cff; outline-offset: 3px; }
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible { outline: 3px solid #8d7cff; outline-offset: 3px; }
 [hidden] { display: none !important; }
 .top { background: #fff; border-bottom: 1px solid #e8e7ef; }
 .top-inner, main { width: min(1136px, calc(100% - 88px)); margin-inline: auto; }
@@ -64,7 +64,19 @@ fieldset { border: 0; padding: 0; margin: 0; min-inline-size: 0; }
 .invoice-amount span { font-size: 10.5px; color: var(--muted); margin-top: 3px; }
 .terms { display: grid; grid-template-columns: 1.1fr .9fr; gap: 12px; margin-block: 18px 17px; }
 .selection { grid-column: 1 / -1; }
-.selection select { min-height: 44px; width: 100%; padding-inline: 10px; color: var(--ink); background: #fff; border: 1px solid #e3e2ec; border-radius: 8px; font-size: 13px; }
+.selection select, .task-control select, .task-control input, .task-control textarea { min-height: 44px; width: 100%; padding: 9px 10px; color: var(--ink); background: #fff; border: 1px solid #e3e2ec; border-radius: 8px; font-size: 13px; }
+.task-control { display: block; margin-bottom: 11px; }
+.task-control span { display: block; font-size: 12px; font-weight: 650; margin-bottom: 7px; }
+.task-control textarea { display: block; resize: vertical; font-family: var(--mono); line-height: 1.4; }
+.input-hint { color: var(--muted); font-size: 11.5px; line-height: 1.4; margin: 3px 0 0; }
+.work-output { margin: 8px 0 2px; color: var(--muted); }
+.work-output summary { cursor: pointer; padding: 6px 0; font-size: 12px; font-weight: 650; }
+.work-output pre { margin: 3px 0 0; padding: 9px; border-radius: 7px; background: #f5f3fc; font: 11px/1.5 var(--mono); overflow-wrap: anywhere; white-space: pre-wrap; }
+.result-table { width: 100%; border-collapse: collapse; text-align: left; color: var(--ink); font-size: 11px; }
+.result-table th, .result-table td { padding: 5px 6px; border-bottom: 1px solid var(--line); }
+.result-table td:last-child { font-weight: 650; }
+.result-table .passed { color: var(--green); }
+.result-table .failed { color: #87531f; }
 .terms > label > span:first-child, legend { display: block; font-size: 12px; font-weight: 650; margin-bottom: 8px; }
 .money-input { display: flex; align-items: center; gap: 7px; min-height: 44px; padding: 0 10px; border: 1px solid #e3e2ec; border-radius: 8px; font-size: 13px; color: var(--muted); }
 .money-input:focus-within { border-color: #8d7cff; }
