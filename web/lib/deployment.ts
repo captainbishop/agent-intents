@@ -1,6 +1,6 @@
 import { createPublicClient, defineChain, encodeAbiParameters, getAddress, http, isAddress, isAddressEqual,
   keccak256, maxUint256, parseAbi, zeroAddress } from "viem";
-import type { Address, PublicClient } from "viem";
+import type { Address, Hex, PublicClient } from "viem";
 import { z } from "zod";
 import { buildAcceptancePolicy, policyInput } from "../../agent-intents-tapeout/policy.ts";
 import deployments from "../../deployments.json" with { type: "json" };
@@ -47,9 +47,23 @@ export function connectXLayerRpc(rpcUrl: string) {
   return { chain, transport, publicClient };
 }
 
-async function read<T>(label: string, operation: () => Promise<T>) {
+export async function readDeploymentValue<T>(label: string, operation: () => Promise<T>) {
   try { return await operation(); }
   catch { throw new DeploymentCheckError("Could not read " + label + "."); }
+}
+
+export async function readXLayerBlock(client: Pick<DeploymentReader, "getChainId" | "getBlock">) {
+  const chainId = await readDeploymentValue("the RPC chain ID", () => client.getChainId());
+  if (chainId !== deployments.chainId) {
+    throw new DeploymentCheckError("Expected X Layer mainnet (" + deployments.chainId + "). RPC returned " + chainId + ".");
+  }
+  const { number: blockNumber, hash: blockHash } = await readDeploymentValue("the latest X Layer block", () => client.getBlock({ blockTag: "latest" }));
+  return { chainId, blockNumber, blockHash };
+}
+
+export async function checkXLayerBlock(client: Pick<DeploymentReader, "getBlock">, block: { blockNumber: bigint; blockHash: Hex }) {
+  const atHeight = await readDeploymentValue("the verification block", () => client.getBlock({ blockNumber: block.blockNumber }));
+  if (atHeight.hash !== block.blockHash) throw new DeploymentCheckError("The verification block changed. Run the check again.");
 }
 
 export async function verifyXLayerDeployment(client: DeploymentReader, config: SettlementConfig & { XLAYER_ESCROW: Address }, roles: DeploymentRoles) {
@@ -63,11 +77,8 @@ export async function verifyXLayerSettlement(client: DeploymentReader, config: S
   if (isAddressEqual(roles.awarder, roles.verifier)) {
     throw new DeploymentCheckError("Use separate expected awarder and verifier addresses.");
   }
-  const chainId = await read("the RPC chain ID", () => client.getChainId());
-  if (chainId !== deployments.chainId) {
-    throw new DeploymentCheckError("Expected X Layer mainnet (" + deployments.chainId + "). RPC returned " + chainId + ".");
-  }
-  const { number: blockNumber, hash: blockHash } = await read("the latest X Layer block", () => client.getBlock({ blockTag: "latest" }));
+  const block = await readXLayerBlock(client);
+  const { blockNumber } = block;
   const { XLAYER_SETTLEMENT_TOKEN: token, TAPEOUT_PROCESSOR: processor, TAPEOUT_CIRCUIT_ID: circuitId } = config;
   const policy = buildAcceptancePolicy();
   const policyHash = keccak256(encodeAbiParameters(
@@ -76,7 +87,7 @@ export async function verifyXLayerSettlement(client: DeploymentReader, config: S
 
   if (escrow) {
     const settings = { address: escrow, abi: deploymentAbi, blockNumber } as const;
-    const [awarder, verifier, asset, evaluator, circuit, requiresExactFunding, commitment] = await read("the escrow configuration", () =>
+    const [awarder, verifier, asset, evaluator, circuit, requiresExactFunding, commitment] = await readDeploymentValue("the escrow configuration", () =>
       Promise.all([
         client.readContract({ ...settings, functionName: "awarder" }),
         client.readContract({ ...settings, functionName: "verifier" }),
@@ -98,13 +109,13 @@ export async function verifyXLayerSettlement(client: DeploymentReader, config: S
   const metadata = { address: token, abi: tokenMetadataAbi, blockNumber } as const;
   const published = { address: processor, abi: processorAbi, blockNumber } as const;
   const [[decimals, tokenSymbol], [info, netlist, accepted, rejected]] = await Promise.all([
-    read("the settlement token ERC-20 interface", () => Promise.all([
+    readDeploymentValue("the settlement token ERC-20 interface", () => Promise.all([
       client.readContract({ ...metadata, functionName: "decimals" }),
       client.readContract({ ...metadata, functionName: "symbol" }),
       client.readContract({ ...metadata, abi: tokenAbi, functionName: "balanceOf", args: [roles.awarder] }),
       client.readContract({ ...metadata, abi: tokenAbi, functionName: "allowance", args: [roles.awarder, escrow ?? roles.verifier] }),
     ])),
-    read("the published TapeOut circuit", () => Promise.all([
+    readDeploymentValue("the published TapeOut circuit", () => Promise.all([
       client.readContract({ ...published, functionName: "circuitInfo", args: [circuitId] }),
       client.readContract({ ...published, functionName: "netlist", args: [circuitId] }),
       client.readContract({ ...published, functionName: "eval", args: [circuitId, policyInput(1, 1)] }),
@@ -120,7 +131,6 @@ export async function verifyXLayerSettlement(client: DeploymentReader, config: S
   if (accepted !== "0x01" || rejected !== "0x00") {
     throw new DeploymentCheckError("The published TapeOut circuit failed the acceptance checks.");
   }
-  const atHeight = await read("the verification block", () => client.getBlock({ blockNumber }));
-  if (atHeight.hash !== blockHash) throw new DeploymentCheckError("The verification block changed. Run the deployment check again.");
-  return { chainId, blockNumber, blockHash, token, tokenSymbol, processor, circuitId, ...roles, policyHash, policy };
+  await checkXLayerBlock(client, block);
+  return { ...block, token, tokenSymbol, processor, circuitId, ...roles, policyHash, policy };
 }

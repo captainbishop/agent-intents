@@ -103,7 +103,7 @@ The live workspace targets X Layer mainnet, chain ID **196**. Its ERC-8004 disco
 
 ### Prepare your own deployment
 
-1. Emit the acceptance netlist, publish it on a compatible X Layer processor and verify the returned circuit ID. [TapeOut publication and verification](agent-intents-tapeout/README.md#prepare-and-check-the-circuit)
+1. Run `npm run prepare:tapeout --silent` with a trusted processor and a public publisher address. Review and sign the prepared publication in your wallet, then verify the circuit ID from its receipt. [TapeOut publication and verification](agent-intents-tapeout/README.md#prepare-and-check-the-circuit)
 2. Set `XLAYER_RPC_URL`, `XLAYER_SETTLEMENT_TOKEN`, `TAPEOUT_PROCESSOR`, `TAPEOUT_CIRCUIT_ID`, `XLAYER_AWARDER` and `XLAYER_VERIFIER`. Choose a trusted standard six-decimal ERC-20. Run `npm run prepare:escrow --silent` to check its metadata and read methods, verify the published circuit and print the unsigned transaction. The output includes the constructor settings, policy hashes and the block used to verify them. [Escrow constructor](contracts/IntentEscrow.sol)
 3. Review the output and create a contract on X Layer mainnet, chain ID 196. Use the returned data and zero value with the recipient unset (`to: null`). The command takes no wallet keys and sends no transaction. Once your deployment confirms, set `XLAYER_ESCROW` to the receipt's contract address and run the deployment check below.
 

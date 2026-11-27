@@ -15,7 +15,15 @@ npm run verify:tapeout -- --reference
 
 The first command prints the netlist for publishing. The second compares eight local results with a public reference circuit already deployed on X Layer.
 
-Use a trusted TapeOut processor on X Layer that supports `circuitInfo`, `netlist` and `eval`. Publish the emitted netlist with 64 inputs, one output and zero state bits. For processors with the `tapeout(bytes,uint32,uint32)` interface, pass the netlist, `64` and `1`. Check the processor's publication fee and gate inventory requirements before signing. Get the circuit ID from the successful publication receipt. [Example publishing path on a local fork](../test/fixtures/tapeout-fork.ts)
+Use a trusted TapeOut processor on X Layer that supports `circuitInfo`, `netlist`, `eval`, `TAPEOUT_FEE()`, `transistors()` and `tapeout(bytes,uint32,uint32)`. The transistor contract must expose the ERC-1155 balance for NAND token ID `0`. Set `XLAYER_RPC_URL`, `TAPEOUT_PROCESSOR` and `TAPEOUT_PUBLISHER`. The publisher is the public address of the wallet that will sign the publication.
+
+```powershell
+npm run prepare:tapeout --silent
+```
+
+The command reads the processor's fee and the publisher's NAND inventory at one block. If the wallet holds 224 NAND gates and enough OKB for the publication fee, it previews the call. A successful preview returns an unsigned `transaction` for review in the publishing wallet. Keep OKB available for gas as well as the fee. If the inventory or balance falls short, the report shows the shortfall and sets `ready: false`. The command uses public addresses and sends no transactions.
+
+When the transaction confirms, read the circuit ID from the circuit mint in the publication receipt. [Example publishing path on a local fork](../test/fixtures/tapeout-fork.ts)
 
 After publishing the Agent Intents policy, set `TAPEOUT_PROCESSOR`, `TAPEOUT_CIRCUIT_ID` and optionally `XLAYER_RPC_URL` in the shell.
 

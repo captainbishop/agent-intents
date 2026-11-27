@@ -128,7 +128,11 @@ export async function startChain({ xlayerFork = false, snapshot }: {
           await testClient.setBalance({ address: signer.address, value: 10n ** 19n });
         }
         fixture = await installForkPolicy(publicClient, testClient, buyer.address, policy,
-          (address, abi, name, args, value) => write(buyer, address, abi, name, args, value));
+          (address, abi, name, args) => write(buyer, address, abi, name, args),
+          async (transaction) => {
+            const hash = await wallet(buyer).sendTransaction(transaction);
+            return publicClient.waitForTransactionReceipt({ hash });
+          });
       } else {
         fixture = { processor: await deploy("LocalTapeOutProcessor", [policy.netlist]), circuitId: 1n };
       }

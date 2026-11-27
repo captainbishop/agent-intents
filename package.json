@@ -13,6 +13,7 @@
     "test": "node --test --test-concurrency=1 test/*.test.ts",
     "check": "tsc --noEmit",
     "prepare:escrow": "node scripts/prepare-escrow.ts",
+    "prepare:tapeout": "node agent-intents-tapeout/prepare.ts",
     "verify:deployment": "node scripts/verify-deployment.ts",
     "verify:tapeout": "node agent-intents-tapeout/verify.ts",
     "discover:swarms": "node scripts/discover-swarms.ts",
