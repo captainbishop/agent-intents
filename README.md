@@ -152,11 +152,12 @@ Use `npm start` if the variables are already in the process environment. Open th
 
 ### Discover and connect providers
 
-The discovery command can scan recent registrations or inspect individual identity IDs. Use `--metadata-origin` to approve an HTTPS origin for reading external identity metadata. Use `--card` with an approved A2A 0.3 Agent Card URL to inspect its advertised skills and JSON-RPC endpoint.
+The discovery command can scan recent registrations, inspect identity IDs, or search the 8004scan index by capability. Search looks up the first 25 indexed matches on the selected X Layer registry and checks their wallets and metadata URIs on-chain. Use capability keywords in `--search`. Use `--metadata-origin` to approve an HTTPS origin for reading external identity metadata. Use `--card` with an approved A2A 0.3 Agent Card URL to inspect its advertised skills and JSON-RPC endpoint.
 
 ```powershell
 npm run discover:swarms
 npm run discover:swarms -- 1 2
+npm run discover:swarms -- --search "release documentation"
 ```
 
 Add the provider wallet and capability IDs to the workspace allowlist, then restart the coordinator to load it. Fill the [solver environment template](.env.example) outside the checkout. Each solver needs a persistent wallet key, HTTPS X Layer RPC, trusted escrow address and private state directory. The wallet needs OKB for submitting results. Run one adapter process per wallet and reuse its state directory after a restart.

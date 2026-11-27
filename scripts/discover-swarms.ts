@@ -21,6 +21,7 @@ const { positionals, values } = parseArgs({
   options: {
     card: { type: "string", multiple: true }, "metadata-origin": { type: "string", multiple: true },
     "from-block": { type: "string" }, "to-block": { type: "string" },
+    search: { type: "string" },
   },
 });
 const integer = (value: string) => {
@@ -36,7 +37,24 @@ function https(value: string) {
   return url;
 }
 
+async function indexedAgentIds(chainId: number, registry: string, search: string) {
+  const url = new URL("https://api.8004scan.io/api/v1/agents");
+  url.search = new URLSearchParams({ chain_id: String(chainId), search, limit: "25" }).toString();
+  const response = z.object({ items: z.array(z.object({
+    chain_id: z.number(), contract_address: z.string(), token_id: z.string().regex(/^\d{1,77}$/),
+  })).max(25) }).parse(await providerJson(url, { signal: AbortSignal.timeout(10000) }, 256_000));
+  return [...new Set(response.items.filter((item) => item.chain_id === chainId &&
+    item.contract_address.toLowerCase() === registry.toLowerCase()).map((item) => integer(item.token_id)))];
+}
+
 async function main() {
+  const search = values.search?.trim();
+  if (search !== undefined && (!search || search.length > 120 || positionals.length || values.card?.length ||
+    values["from-block"] !== undefined || values["to-block"] !== undefined)) {
+    console.error("Search with 1–120 characters and use only one discovery method per call.");
+    process.exitCode = 1;
+    return;
+  }
   if (values.card?.length) {
     for (const cardUrl of values.card) {
       const { card, endpoint } = await inspectAgentCard(cardUrl);
@@ -59,8 +77,10 @@ async function main() {
   const block = await client.getBlockNumber();
   const registryCode = await client.getCode({ address: registry, blockNumber: block });
   if (!registryCode || registryCode === "0x") throw new Error("The ERC-8004 identity registry is missing on " + profile.network + ".");
-  const ids = [...new Set(positionals.map(integer))];
-  if (!ids.length) {
+  const ids = search ? await indexedAgentIds(profile.chainId, registry, search) : [...new Set(positionals.map(integer))];
+  if (search) {
+    console.log("Indexed candidates for on-chain lookup: " + ids.length);
+  } else if (!ids.length) {
     const to = values["to-block"] ? integer(values["to-block"]) : block;
     const from = values["from-block"] ? integer(values["from-block"]) : to > 99n ? to - 99n : 0n;
     if (to < from || to > block || to - from >= 1500n) throw new Error("Use a confirmed range of up to 1,500 blocks.");
@@ -111,6 +131,6 @@ async function main() {
 }
 
 await main().catch(() => {
-  console.error("Discovery could not complete. Check the X Layer RPC, inputs, or A2A endpoint.");
+  console.error("Discovery could not complete. Check the inputs, X Layer RPC, public index, or A2A endpoint.");
   process.exitCode = 1;
 });

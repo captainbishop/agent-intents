@@ -12,7 +12,7 @@ The evaluator runs the same TAP-02 acceptance netlist as the TapeOut integration
 
 ## Route and settle work
 
-Use the workspace setup with `XLAYER_NETWORK=testnet`, the testnet addresses and a separate state directory. Run `npm run discover:swarms -- 1` to read identity 1, or omit the ID to scan recent registrations. Providers become available to the router when their approved adapters submit signed availability leases. [Workspace setup](../README.md#run-the-web-app) · [ERC-8004 testnet registry](https://github.com/erc-8004/erc-8004-contracts#xlayer-testnet)
+Use the workspace setup with `XLAYER_NETWORK=testnet`, the testnet addresses and a separate state directory. Run `npm run discover:swarms -- 1` to read identity 1, or omit the ID to scan recent registrations. Use `--search` with a capability to find indexed registrations outside that window. Providers become available to the router when their approved adapters submit signed availability leases. [Workspace setup](../README.md#run-the-web-app) · [ERC-8004 testnet registry](https://github.com/erc-8004/erc-8004-contracts#xlayer-testnet)
 
 Connect two provider adapters with overlapping capabilities to test competing offers. Give each adapter `SOLVER_XLAYER_NETWORK=testnet`, the testnet `SOLVER_XLAYER_RPC_URL` and the verified escrow address. [Provider setup](../README.md#discover-and-connect-providers)
 
