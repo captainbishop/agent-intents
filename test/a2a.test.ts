@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -27,6 +27,7 @@ test("the A2A card must advertise the approved skill and a same-origin endpoint"
   await assert.rejects(inspectAgentCard(cardUrl), /same-origin/);
   fetchCard.mock.mockImplementation(async () => Response.json({
     ...card, additionalInterfaces: [{ url: "http://other.example/a2a", transport: "JSONRPC" }],
+    supportedInterfaces: [{ url: card.url, protocolBinding: "JSONRPC", protocolVersion: "0.3.0" }],
   }));
   assert.equal((await inspectAgentCard(cardUrl)).endpoint.href, card.url);
 });
@@ -59,11 +60,99 @@ test("the adapter resumes the awarded A2A task and preserves its exact deliverab
   });
   try {
     await assert.rejects(createA2aProvider(settings, capabilities).execute(request, work, dispatch), /503/);
+    const { protocol, ...record } = JSON.parse(await readFile(dispatch, "utf8"));
+    assert.equal(protocol, "0.3");
+    assert.deepEqual(record, { state: "task", id: remoteTask.id, contextId: remoteTask.contextId, endpoint: card.url });
+    await writeFile(dispatch, JSON.stringify(record));
     disconnected = false;
     cardAvailable = false;
     assert.deepEqual(await createA2aProvider(settings, capabilities).execute(request, work, dispatch), artifact);
     assert.deepEqual(await createA2aProvider(settings, capabilities).execute(request, work, dispatch), artifact);
     assert.deepEqual(methods, ["message/send", "tasks/get", "tasks/get"]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("A2A 1.0 dispatch resumes the advertised endpoint and tenant after restart", async ({ mock }) => {
+  const directory = await mkdtemp(join(tmpdir(), "agent-intents-a2a-"));
+  const dispatch = join(directory, "dispatch.json");
+  const request = job();
+  const methods: string[] = [];
+  const tenant = "document-team";
+  const task = { id: remoteTask.id };
+  let disconnected = true;
+  mock.method(globalThis, "fetch", async (url: URL, init?: RequestInit) => {
+    if (!init?.method) {
+      assert.ok(disconnected, "A saved task should resume without reading a new card");
+      return Response.json({ name: card.name, defaultInputModes: card.defaultInputModes,
+        defaultOutputModes: card.defaultOutputModes, description: "x".repeat(50_000),
+        skills: [{ ...card.skills[0], securityRequirements: [{ schemes: { oauth: {} } }] }],
+        supportedInterfaces: [{ url: card.url, protocolBinding: "JSONRPC", protocolVersion: "1.0.1", tenant }],
+        securitySchemes: { oauth: { oauth2SecurityScheme: {} } },
+      });
+    }
+    assert.equal(url.href, card.url);
+    const headers = new Headers(init.headers);
+    assert.equal(headers.get("A2A-Version"), "1.0");
+    assert.equal(headers.get("Authorization"), "Bearer test-token");
+    const body = JSON.parse(String(init.body));
+    methods.push(body.method);
+    if (body.method === "SendMessage") {
+      assert.deepEqual(body.params, {
+        tenant,
+        message: { role: "ROLE_USER", messageId: request.id,
+          parts: [{ data: { id: request.id, deadline: request.deadline, skillId: "document-fields", work } }] },
+        configuration: { returnImmediately: true, historyLength: 0, acceptedOutputModes: ["application/json"] },
+      });
+      return Response.json({ jsonrpc: "2.0", id: body.id, result: { task: { ...task, status: { state: "TASK_STATE_WORKING" } } } });
+    }
+    assert.equal(body.method, "GetTask");
+    assert.deepEqual(body.params, { tenant, id: remoteTask.id, historyLength: 0 });
+    if (disconnected) return new Response(null, { status: 503 });
+    return Response.json({ jsonrpc: "2.0", id: body.id, result: {
+      ...task, status: { state: "TASK_STATE_COMPLETED" }, artifacts: [{ parts: [{ data: artifact }] }],
+    } });
+  });
+  try {
+    await assert.rejects(createA2aProvider(settings, capabilities).refresh(), /bearer token/i);
+    await assert.rejects(createA2aProvider(settings, capabilities, "test-token").execute(request, work, dispatch), /503/);
+    disconnected = false;
+    assert.deepEqual(await createA2aProvider(settings, capabilities, "test-token").execute(request, work, dispatch), artifact);
+    assert.deepEqual(methods, ["SendMessage", "GetTask", "GetTask"]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("an A2A 1.0 text-only provider can return a reviewed deliverable", async ({ mock }) => {
+  const directory = await mkdtemp(join(tmpdir(), "agent-intents-a2a-"));
+  const draft = { capability: "commission.communication", source: "Draft an update for Atlas 2.1.",
+    checklist: ["Use the release number."] } as const;
+  const draftSettings = { cardUrl, skills: { [draft.capability]: "write-draft" } };
+  const fetch = mock.method(globalThis, "fetch", async (url: URL, init?: RequestInit) => {
+    if (!init?.method) return Response.json({
+      name: "Writing agent", defaultInputModes: ["text/plain"], defaultOutputModes: ["text/plain"],
+      skills: [{ id: "write-draft", name: "Write draft" }], supportedInterfaces: [
+        { url: "https://other.example/a2a", protocolBinding: "JSONRPC", protocolVersion: "1.0" },
+        { url: card.url, protocolBinding: "HTTP+JSON", protocolVersion: "1.0" },
+        { url: card.url, protocolBinding: "JSONRPC", protocolVersion: "1.0" },
+      ],
+    });
+    assert.equal(url.href, card.url);
+    const body = JSON.parse(String(init.body));
+    assert.equal(body.method, "SendMessage");
+    assert.match(body.params.message.parts[0].text, /Draft an update for Atlas 2\.1/);
+    assert.deepEqual(body.params.configuration.acceptedOutputModes, ["text/plain"]);
+    return Response.json({ jsonrpc: "2.0", id: body.id, result: { message: {
+      role: "ROLE_AGENT", parts: [{ text: "Atlas 2.1 is ready." }],
+    } } });
+  });
+  try {
+    assert.deepEqual(await createA2aProvider(draftSettings, [draft.capability]).execute(
+      job(), { ...draft, checklist: [...draft.checklist] }, join(directory, "dispatch.json"),
+    ), { kind: "report", rows: [{ label: "Deliverable", value: "Atlas 2.1 is ready." }] });
+    assert.equal(fetch.mock.callCount(), 2);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

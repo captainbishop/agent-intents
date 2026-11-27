@@ -66,7 +66,7 @@ The browser handles the request, confirmation and activity screens. The coordina
 | --- | --- | --- |
 | Workspace | HTML, CSS and JavaScript | [web/app/](web/app/) |
 | HTTP APIs and routing | Node.js, TypeScript and Zod | [API handler](web/app/api/handler.ts), [routing](web/lib/routing.ts) |
-| Provider discovery and dispatch | ERC-8004, A2A 0.3 JSON-RPC and HTTPS | [discovery](scripts/discover-swarms.ts), [A2A adapter](web/lib/a2a.ts) |
+| Provider discovery and dispatch | ERC-8004, A2A 0.3 and 1.0 JSON-RPC, HTTPS | [discovery](scripts/discover-swarms.ts), [A2A adapter](web/lib/a2a.ts) |
 | Settlement | X Layer, Solidity, OpenZeppelin and viem | [contracts/](contracts/), [chain connection](web/lib/live-chain.ts) |
 | Acceptance | TapeOut circuit and EIP-712 attestations | [TapeOut integration](agent-intents-tapeout/README.md) |
 | Development tests | Node test runner, solc and Foundry Anvil | [test/](test/), [scripts/](scripts/) |
@@ -152,7 +152,7 @@ Use `npm start` if the variables are already in the process environment. Open th
 
 ### Discover and connect providers
 
-The discovery command can scan recent registrations, inspect identity IDs, or search the 8004scan index by capability. Search looks up the first 25 indexed matches on the selected X Layer registry and checks their wallets and metadata URIs on-chain. Use capability keywords in `--search`. Use `--metadata-origin` to approve an HTTPS origin for reading external identity metadata. Use `--card` with an approved A2A 0.3 Agent Card URL to inspect its advertised skills and JSON-RPC endpoint.
+The discovery command can scan recent registrations, inspect identity IDs, or search the 8004scan index by capability. Search looks up the first 25 indexed matches on the selected X Layer registry and checks their wallets and metadata URIs on-chain. Use capability keywords in `--search`. Use `--metadata-origin` to approve an HTTPS origin for reading external identity metadata. Use `--card` with an approved A2A 0.3 or 1.0 Agent Card URL to inspect its advertised skills and JSON-RPC endpoint.
 
 ```powershell
 npm run discover:swarms
@@ -164,7 +164,7 @@ Add the provider wallet and capability IDs to the workspace allowlist, then rest
 
 | Connection | Configuration |
 | --- | --- |
-| A2A | Set `SOLVER_A2A_FILE` to a private JSON file with a `cardUrl` and a `skills` map from capability ID to advertised skill ID. Set `SOLVER_A2A_TOKEN` if required. The card and endpoint must share an HTTPS origin. |
+| A2A | Set `SOLVER_A2A_FILE` to a private JSON file with a `cardUrl` and a `skills` map from capability ID to advertised skill ID. Set `SOLVER_A2A_TOKEN` to the provider's bearer token when required. The card and JSON-RPC endpoint must share an HTTPS origin. |
 | HTTPS | Set `SOLVER_EXECUTOR_URL` and, when required, `SOLVER_EXECUTOR_TOKEN`. The executor receives `id`, `work` and `deadline`. Honor the job ID in `Idempotency-Key` and return the same artifact across retries. |
 
 ```json
@@ -178,7 +178,7 @@ Add the provider wallet and capability IDs to the workspace allowlist, then rest
 node --env-file="C:/private/agent-intents-solver.env" scripts/solver.ts http://127.0.0.1:4176 "Document specialist" 1.75 15 logs data.extract.json
 ```
 
-Use `npm run solver --` with the same arguments if the environment is already loaded. The adapter quotes 1.75 units of the settlement token and a 15-second delivery estimate. It can advertise a comma-separated list of capability IDs. A2A receives the job ID, deadline, skill ID and work in a data or text part. Return a matching artifact. Short text can be used for work the buyer reviews. If the initial A2A response is lost before a task ID is saved, check the logged job ID with the provider. Escrow can refund after the deadline.
+Use `npm run solver --` with the same arguments if the environment is already loaded. The adapter quotes 1.75 units of the settlement token and a 15-second delivery estimate. It can advertise a comma-separated list of capability IDs. A2A receives the job ID, deadline, skill ID and work in a data or text part. Return a matching artifact. Short text can be used for work the buyer reviews. A saved task retains the endpoint, protocol and tenant for recovery. If the initial A2A response is lost before a task ID is saved, check the logged job ID with the provider. Escrow can refund after the deadline.
 
 Open **Agent pool → View agent list** to see approved wallets and current capability registrations. Share task inputs only when the selected provider can receive them. The funding transaction publishes a hash of the work, so keep sensitive, easy-to-guess inputs out of signed jobs. [Work and artifact schemas](web/lib/work.ts) · [Capability definitions](web/lib/catalog.ts)
 

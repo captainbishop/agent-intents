@@ -8,19 +8,38 @@ import { acceptsArtifact, artifactSchema, capabilitySchema, requiredReview } fro
 import type { Artifact, Capability, Work } from "./work.ts";
 
 const modes = z.array(z.string().min(1));
-const cardSchema = z.object({
-  protocolVersion: z.string().regex(/^0\.3\.\d+$/),
+const cardSkill = z.object({
+  id: z.string().min(1).max(200), name: z.string(), inputModes: modes.optional(), outputModes: modes.optional(),
+});
+const cardFields = z.object({
   name: z.string().trim().min(1).max(150),
+  defaultInputModes: modes,
+  defaultOutputModes: modes,
+  skills: z.array(cardSkill).max(256),
+});
+const legacyCard = cardFields.extend({
+  protocolVersion: z.string().regex(/^0\.3\.\d+$/),
   url: z.string().url(),
   preferredTransport: z.string().default("JSONRPC"),
   additionalInterfaces: z.array(z.object({ url: z.string().url(), transport: z.string() })).default([]),
-  defaultInputModes: modes,
-  defaultOutputModes: modes,
-  skills: z.array(z.object({
-    id: z.string().min(1).max(200), name: z.string(),
-    inputModes: modes.optional(), outputModes: modes.optional(),
-  })).max(256),
 });
+const securityRequirements = z.array(z.object({ schemes: z.record(z.string(), z.unknown()).default({}) }));
+const modernSkill = cardSkill.extend({ securityRequirements: securityRequirements.optional() });
+const securitySchemes = z.record(z.string(), z.object({
+  oauth2SecurityScheme: z.object({}).optional(), openIdConnectSecurityScheme: z.object({}).optional(),
+  httpAuthSecurityScheme: z.object({ scheme: z.string() }).optional(),
+}));
+const modernCard = cardFields.extend({
+  supportedInterfaces: z.array(z.object({
+    url: z.string().url(), protocolBinding: z.string(), protocolVersion: z.string(), tenant: z.string().optional(),
+  })),
+  skills: z.array(modernSkill).max(256),
+  securityRequirements: securityRequirements.default([]),
+  securitySchemes: securitySchemes.default({}),
+  capabilities: z.object({ extensions: z.array(z.object({ required: z.boolean().optional() })).default([]) }).optional(),
+});
+const modernProtocol = /^1\.0(?:\.\d+)?$/;
+const wireVersion = z.enum(["0.3", "1.0"]);
 const settingsSchema = z.object({
   cardUrl: z.string().url(),
   skills: z.partialRecord(capabilitySchema, z.string().min(1).max(200)),
@@ -37,19 +56,42 @@ const task = z.object({
   status: z.object({ state: z.string(), message: message.optional() }),
   artifacts: z.array(z.object({ parts: z.array(part) })).optional(),
 });
+const legacyResult = z.discriminatedUnion("kind", [message, task]);
+const modernPart = z.object({ text: z.string().optional(), data: z.unknown().optional(),
+  raw: z.string().optional(), url: z.string().optional() })
+  .refine((value) => [value.text, value.data, value.raw, value.url].filter((entry) => entry !== undefined).length === 1)
+  .transform((value): z.infer<typeof part> => value.text !== undefined ? { kind: "text", text: value.text } :
+    value.data !== undefined ? { kind: "data", data: value.data } : { kind: "file" });
+const modernMessage = z.object({ role: z.literal("ROLE_AGENT"), parts: z.array(modernPart) })
+  .transform(({ parts }): z.infer<typeof message> => ({ kind: "message", role: "agent", parts }));
+const modernTask = task.omit({ kind: true }).extend({
+  contextId: z.string().max(256).optional().transform((value) => value || undefined),
+  status: z.object({
+    state: z.enum(["TASK_STATE_UNSPECIFIED", "TASK_STATE_SUBMITTED", "TASK_STATE_WORKING", "TASK_STATE_COMPLETED",
+      "TASK_STATE_FAILED", "TASK_STATE_CANCELED", "TASK_STATE_INPUT_REQUIRED", "TASK_STATE_REJECTED", "TASK_STATE_AUTH_REQUIRED"])
+      .transform((state) => state.slice("TASK_STATE_".length).toLowerCase().replaceAll("_", "-")),
+    message: modernMessage.optional(),
+  }),
+  artifacts: z.array(z.object({ parts: z.array(modernPart) })).optional(),
+}).transform((value) => ({ kind: "task" as const, ...value }));
+const modernSend = z.union([
+  z.object({ task: modernTask, message: z.never().optional() }).transform((value) => value.task),
+  z.object({ message: modernMessage, task: z.never().optional() }).transform((value) => value.message),
+]);
 const responseSchema = z.object({
-  jsonrpc: z.literal("2.0"), id: z.string(),
-  result: z.discriminatedUnion("kind", [message, task]),
+  jsonrpc: z.literal("2.0"), id: z.string(), result: z.unknown(),
 });
 const dispatchSchema = z.discriminatedUnion("state", [
   z.object({ state: z.literal("sending") }),
-  z.object({ state: z.literal("task"), id: z.string(), contextId: z.string(), endpoint: z.string() }),
+  z.object({ state: z.literal("task"), id: z.string(), contextId: z.string().optional(), endpoint: z.string(),
+    protocol: wireVersion.default("0.3"), tenant: z.string().optional() }),
   z.object({ state: z.literal("done"), artifact: artifactSchema }),
 ]);
 type Dispatch = z.infer<typeof dispatchSchema>;
 type Job = { id: string; deadline: number };
 type Skill = { id: string; acceptsJson: boolean; output: string[] };
-type Connection = { endpoint: URL; bindings: Map<Capability, Skill>; validUntil: number };
+type Endpoint = { endpoint: URL; protocol: z.infer<typeof wireVersion>; tenant?: string };
+type Connection = Endpoint & { bindings: Map<Capability, Skill>; validUntil: number };
 
 export class A2aDispatchStopped extends Error {}
 
@@ -65,19 +107,43 @@ function httpsUrl(value: string) {
   return url;
 }
 
+function authentication(requirements: z.infer<typeof securityRequirements>, schemes: z.infer<typeof securitySchemes>) {
+  const alternatives = requirements.map(({ schemes }) => Object.keys(schemes));
+  if (!alternatives.length || alternatives.some((names) => names.length === 0)) return "optional";
+  return alternatives.some(([name, ...rest]) => {
+    const scheme = schemes[name];
+    return !rest.length && (scheme?.oauth2SecurityScheme || scheme?.openIdConnectSecurityScheme ||
+      scheme?.httpAuthSecurityScheme?.scheme.toLowerCase() === "bearer");
+  }) ? "bearer" : "unsupported";
+}
+
 export async function inspectAgentCard(cardUrl: string, token?: string) {
   const source = httpsUrl(cardUrl);
   const headers = token ? { Authorization: "Bearer " + token } : undefined;
-  const card = cardSchema.parse(await providerJson(source, { signal: AbortSignal.timeout(10000), headers }));
-  const interfaces = [
-    { url: card.url, transport: card.preferredTransport }, ...card.additionalInterfaces,
-  ].filter(({ transport }) => transport === "JSONRPC");
-  const endpoint = interfaces.map(({ url }) => new URL(url)).find((url) => isProviderUrl(url) && url.origin === source.origin);
-  if (!endpoint) throw new Error("The Agent Card needs a same-origin A2A JSON-RPC endpoint.");
-  if (new Set(card.skills.map(({ id }) => id)).size !== card.skills.length) {
+  const raw = await providerJson(source, { signal: AbortSignal.timeout(10000), headers }, 128_000);
+  const approves = (url: string, transport: string) => {
+    const endpoint = new URL(url);
+    return transport === "JSONRPC" && isProviderUrl(endpoint) && endpoint.origin === source.origin;
+  };
+  const modern = modernCard.safeParse(raw).data;
+  const selected = modern?.supportedInterfaces.find(({ url, protocolBinding, protocolVersion }) =>
+    modernProtocol.test(protocolVersion) && approves(url, protocolBinding));
+  const legacy = selected ? undefined : legacyCard.safeParse(raw).data;
+  const card = selected ? modern : legacy;
+  if (card && new Set(card.skills.map(({ id }) => id)).size !== card.skills.length) {
     throw new Error("Agent Card skill IDs must be unique.");
   }
-  return { card, endpoint };
+  if (modern && selected) {
+    return { endpoint: new URL(selected.url), protocol: "1.0" as const, tenant: selected.tenant,
+      auth: authentication(modern.securityRequirements, modern.securitySchemes),
+      requiresExtension: modern.capabilities?.extensions.some(({ required }) => required === true) ?? false,
+      card: { ...modern, protocolVersion: selected.protocolVersion } };
+  }
+  const legacyInterface = legacy && [{ url: legacy.url, transport: legacy.preferredTransport }, ...legacy.additionalInterfaces]
+    .find(({ url, transport }) => approves(url, transport));
+  if (!legacy || !legacyInterface) throw new Error("The Agent Card needs a supported same-origin A2A JSON-RPC endpoint.");
+  return { endpoint: new URL(legacyInterface.url), protocol: "0.3" as const, tenant: undefined,
+    auth: "optional" as const, requiresExtension: false, card: legacy };
 }
 
 async function saveDispatch(path: string, record: Dispatch) {
@@ -115,10 +181,18 @@ export function createA2aProvider(configuration: unknown, capabilities: Capabili
 
   async function connect() {
     const current = await inspectAgentCard(source.href, token);
+    if (current.requiresExtension) throw new Error("The Agent Card requires an unsupported A2A extension.");
+    if (current.auth === "unsupported") throw new Error("The Agent Card requires an unsupported authentication scheme.");
+    if (current.auth === "bearer" && !token?.trim()) throw new Error("The Agent Card requires a configured bearer token.");
     const bindings = new Map<Capability, Skill>();
     for (const capability of capabilities) {
-      const skill = current.card.skills.find(({ id }) => id === settings.skills[capability]);
+      const skill: z.infer<typeof modernSkill> | undefined = current.card.skills.find(({ id }) => id === settings.skills[capability]);
       if (!skill) throw new Error("The Agent Card does not advertise the approved skill for " + capability + ".");
+      if (current.protocol === "1.0" && skill.securityRequirements) {
+        const auth = authentication(skill.securityRequirements, current.card.securitySchemes);
+        if (auth === "unsupported") throw new Error("The approved skill requires an unsupported authentication scheme.");
+        if (auth === "bearer" && !token?.trim()) throw new Error("The approved skill requires a configured bearer token.");
+      }
       const input = skill.inputModes ?? current.card.defaultInputModes;
       const output = skill.outputModes ?? current.card.defaultOutputModes;
       const acceptsText = input.includes("text/plain");
@@ -130,7 +204,7 @@ export function createA2aProvider(configuration: unknown, capabilities: Capabili
       }
       bindings.set(capability, { id: skill.id, acceptsJson, output: supportedOutput });
     }
-    connection = { endpoint: current.endpoint, bindings, validUntil: Date.now() + 30000 };
+    connection = { endpoint: current.endpoint, protocol: current.protocol, tenant: current.tenant, bindings, validUntil: Date.now() + 30000 };
     return connection;
   }
 
@@ -140,17 +214,21 @@ export function createA2aProvider(configuration: unknown, capabilities: Capabili
     return refreshing;
   }
 
-  async function rpc(endpoint: URL, method: string, params: object, signal: AbortSignal) {
+  async function rpc(target: Endpoint, operation: "send" | "get", params: object, signal: AbortSignal) {
     const id = randomUUID();
-    const response = responseSchema.parse(await providerJson(endpoint, {
-      method: "POST", headers, signal, body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
+    const modern = target.protocol === "1.0";
+    const methods = modern ? { send: "SendMessage", get: "GetTask" } : { send: "message/send", get: "tasks/get" };
+    const response = responseSchema.parse(await providerJson(target.endpoint, {
+      method: "POST", headers: modern ? { ...headers, "A2A-Version": target.protocol } : headers, signal,
+      body: JSON.stringify({ jsonrpc: "2.0", id, method: methods[operation], params: { ...params, tenant: target.tenant } }),
     }));
     if (response.id !== id) throw new Error("The provider returned a mismatched RPC response.");
-    return response.result;
+    if (!modern) return legacyResult.parse(response.result);
+    return operation === "send" ? modernSend.parse(response.result) : modernTask.parse(response.result);
   }
 
-  async function getTask(endpoint: URL, id: string, contextId: string, signal: AbortSignal) {
-    const result = await rpc(endpoint, "tasks/get", { id, historyLength: 0 }, signal);
+  async function getTask(target: Endpoint, id: string, contextId: string | undefined, signal: AbortSignal) {
+    const result = await rpc(target, "get", { id, historyLength: 0 }, signal);
     if (result.kind !== "task" || result.id !== id || result.contextId !== contextId) {
       throw new Error("The provider returned a different task.");
     }
@@ -171,40 +249,43 @@ export function createA2aProvider(configuration: unknown, capabilities: Capabili
     const remaining = job.deadline * 1000 - Date.now() - 5000;
     if (remaining <= 0) return;
     const signal = AbortSignal.timeout(remaining);
-    let endpoint: URL;
+    let target: Endpoint;
     let result;
     if (previous?.state === "task") {
-      endpoint = httpsUrl(previous.endpoint);
+      const endpoint = httpsUrl(previous.endpoint);
       if (endpoint.origin !== source.origin) throw new Error("The saved task endpoint is outside the approved origin.");
-      result = await getTask(endpoint, previous.id, previous.contextId, signal);
+      target = { endpoint, protocol: previous.protocol, tenant: previous.tenant };
+      result = await getTask(target, previous.id, previous.contextId, signal);
     } else {
       const current = await refresh();
       const skill = current.bindings.get(work.capability);
       if (!skill) throw new Error("The provider has no approved skill binding for this job.");
       if (signal.aborted) return;
-      endpoint = current.endpoint;
+      target = current;
       // Persist the send before dispatch. A2A does not promise that sending twice is idempotent.
       await writeFile(path, JSON.stringify({ state: "sending" }), { flag: "wx", mode: 0o600, flush: true });
       const data = { id: job.id, deadline: job.deadline, skillId: skill.id, work };
       const text = "Return one Agent Intents deliverable for this task as JSON. " +
         'Use {"kind":"fields","fields":{...}}, {"kind":"program","instructions":[...]}, or ' +
         '{"kind":"report","rows":[{"label":"...","value":"..."}]}. ' + JSON.stringify(data);
-      result = await rpc(endpoint, "message/send", {
+      const modern = target.protocol === "1.0";
+      result = await rpc(target, "send", {
         message: {
-          kind: "message", role: "user", messageId: job.id,
-          parts: skill.acceptsJson ? [{ kind: "data", data }] : [{ kind: "text", text }],
+          ...(modern ? { role: "ROLE_USER" } : { kind: "message", role: "user" }), messageId: job.id,
+          parts: [skill.acceptsJson ? (modern ? { data } : { kind: "data", data }) : (modern ? { text } : { kind: "text", text })],
         },
-        configuration: { blocking: false, historyLength: 0, acceptedOutputModes: skill.output },
+        configuration: { ...(modern ? { returnImmediately: true } : { blocking: false }), historyLength: 0, acceptedOutputModes: skill.output },
       }, signal);
       if (result.kind === "task") {
-        await saveDispatch(path, { state: "task", id: result.id, contextId: result.contextId, endpoint: endpoint.href });
+        await saveDispatch(path, { state: "task", id: result.id, contextId: result.contextId,
+          endpoint: target.endpoint.href, protocol: target.protocol, tenant: target.tenant });
       }
     }
 
     while (result.kind === "task" && ["submitted", "working"].includes(result.status.state)) {
       const { id, contextId } = result;
       await wait(1500, undefined, { signal });
-      result = await getTask(endpoint, id, contextId, signal);
+      result = await getTask(target, id, contextId, signal);
     }
     if (result.kind === "task" && result.status.state !== "completed") {
       if (["canceled", "failed", "rejected"].includes(result.status.state)) {
