@@ -9,13 +9,13 @@ import {
 } from "viem";
 import type { Address, Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { bidTypes, feedTypes, identifyPayment, leaseTypes, matchesOpenedReceipt, resultProofTypes, seconds, submitAbi, submittedEvent, transferEvent } from "../web/lib/solver-protocol.ts";
+import { bidTypes, feedTypes, identifyPayment, leaseTypes, matchesOpenedReceipt, paymentRequiredTypes, resultProofTypes, seconds, submitAbi, submittedEvent, transferEvent } from "../web/lib/solver-protocol.ts";
 import type { SolverResult } from "../web/lib/solver-protocol.ts";
 import { acceptsArtifact, artifactSchema, capabilitySchema, extractCapability, identifyArtifact, invoiceCapability, requiredReview, solveArtifact, workCommitment } from "../web/lib/work.ts";
 import type { Work } from "../web/lib/work.ts";
 import { commissionWorkSchema, reportSchema } from "../web/lib/catalog.ts";
 import { A2aDispatchStopped, loadA2aProvider } from "../web/lib/a2a.ts";
-import { providerJson } from "../web/lib/provider-http.ts";
+import { ProviderHttpError, providerJson } from "../web/lib/provider-http.ts";
 import { logBlockRanges, xLayerNetworkSchema, xLayerNetworks } from "../web/lib/xlayer-rpc.ts";
 
 const [coordinatorAddress, name = "Independent Solver", fee = "2.75", eta = "25", strategy = "logs", advertised = invoiceCapability] = process.argv.slice(2);
@@ -110,14 +110,18 @@ const stoppedDispatches = new Map<Hex, number>();
 const committedSpecs = new Map<Hex, Hex>();
 const verifiedAwards = new Map<Hex, bigint>();
 const generated = new Map<Hex, z.infer<typeof artifactSchema>>();
+const executorRecordSchema = z.union([artifactSchema, z.object({ kind: z.literal("payment-required") }).strict()]);
 const transferAbi = parseAbi(["function transfer(address to, uint256 amount) returns (bool)"]);
 const awardAbi = parseAbi(["event SolverAwarded(bytes32 indexed id, address indexed solver, uint256 fee)"]);
 let nextHeartbeat = 0;
 let leaseRequest: Promise<void> | undefined;
 let feedProof: { headers: Record<string, string>; validUntil: number } | undefined;
+let paymentPaused = false;
 
 async function register() {
+  if (paymentPaused) return;
   await swarm?.refresh();
+  if (paymentPaused) return;
   const validUntil = seconds() + 45;
   await Promise.all(capabilityList.map(async (capability) => {
     const terms = { solver, name: name.trim(), capability };
@@ -146,6 +150,27 @@ function refreshLease() {
     leaseRequest = undefined;
   });
   return leaseRequest;
+}
+
+async function reportPaymentRequired(job: QueueItem) {
+  paymentPaused = true;
+  const validUntil = seconds() + 45;
+  const signature = await signer.signTypedData({ domain, types: paymentRequiredTypes, primaryType: "PaymentRequired",
+    message: { intentId: job.id, validUntil: BigInt(validUntil) } });
+  const response = await request("/api/intents/" + job.id + "/payment-required", { validUntil, signature });
+  if (!response.ok) throw new Error("Coordinator declined the signed payment notice.");
+  stoppedDispatches.set(job.id, job.deadline);
+  console.error(name + " paused new offers because its provider requires payment.");
+}
+
+async function saveExecutorRecord(path: string, record: z.infer<typeof executorRecordSchema>) {
+  const temporary = path + "." + randomUUID() + ".tmp";
+  try {
+    await writeFile(temporary, JSON.stringify(record), { flag: "wx", mode: 0o600, flush: true });
+    await rename(temporary, path);
+  } finally {
+    await unlink(temporary).catch(() => {});
+  }
 }
 
 async function verifiedWork(job: QueueItem) {
@@ -178,12 +203,14 @@ async function requestDeliverable(job: QueueItem, work: Work) {
       if (error.code !== "ENOENT") throw error;
     });
     if (stored) {
-      const artifact = artifactSchema.parse(JSON.parse(stored));
+      const artifact = executorRecordSchema.parse(JSON.parse(stored));
+      if (artifact.kind === "payment-required") throw new ProviderHttpError(402);
       if (!acceptsArtifact(work, artifact)) throw new Error("The saved deliverable does not match this job.");
       return artifact;
     }
   }
-  if (swarm && artifactPath) return swarm.execute(job, work, artifactPath + ".a2a.json");
+  if (swarm && artifactPath) return swarm.execute(job, work, artifactPath + ".a2a.json", !paymentPaused);
+  if (paymentPaused) throw new ProviderHttpError(402);
   const timeLeft = (job.deadline - seconds() - 5) * 1000;
   if (timeLeft <= 0) return;
   const token = live ? process.env.SOLVER_EXECUTOR_TOKEN : undefined;
@@ -197,18 +224,14 @@ async function requestDeliverable(job: QueueItem, work: Work) {
     if (result === undefined) return;
     const artifact = artifactSchema.parse(result);
     if (!acceptsArtifact(work, artifact)) throw new Error("The deliverable does not match this job.");
-    if (artifactPath) {
-      const temporary = artifactPath + "." + randomUUID() + ".tmp";
-      try {
-        await writeFile(temporary, JSON.stringify(artifact), { flag: "wx", mode: 0o600, flush: true });
-        await rename(temporary, artifactPath);
-      } finally {
-        await unlink(temporary).catch(() => {});
-      }
-    }
+    if (artifactPath) await saveExecutorRecord(artifactPath, artifact);
     generated.set(job.id, artifact);
     return artifact;
-  } catch {
+  } catch (error) {
+    if (error instanceof ProviderHttpError && error.status === 402) {
+      if (artifactPath) await saveExecutorRecord(artifactPath, { kind: "payment-required" }).catch(() => {});
+      throw error;
+    }
     throw new Error("The agent executor did not return a valid deliverable.");
   }
 }
@@ -328,12 +351,13 @@ while (!shuttingDown) {
         if (!delivery && awarded.length) {
           const job = awarded[0];
           delivery = deliver(job).catch((error: unknown) => {
+            if (error instanceof ProviderHttpError && error.status === 402) return reportPaymentRequired(job).catch(reportRetry);
             if (error instanceof A2aDispatchStopped) {
               stoppedDispatches.set(job.id, job.deadline);
               console.error(name + " · " + job.id + " · " + error.message);
             } else reportRetry(error);
           }).finally(() => { delivery = undefined; });
-        } else if (!delivery && open.length && !open.some((job) => bids.has(job.id))) {
+        } else if (!paymentPaused && !delivery && open.length && !open.some((job) => bids.has(job.id))) {
           await quote(open[0]).catch(reportRetry);
         }
       } else {

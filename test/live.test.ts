@@ -13,7 +13,7 @@ import { createExchange, DuplicateRequest, NoAvailableSolver } from "../web/lib/
 import type { ExchangeSnapshot } from "../web/lib/exchange.ts";
 import { loadLiveConfiguration } from "../web/lib/live-chain.ts";
 import { openLiveState } from "../web/lib/live-state.ts";
-import { bidTypes, feedTypes, leaseTypes, seconds, submitAbi } from "../web/lib/solver-protocol.ts";
+import { bidTypes, feedTypes, leaseTypes, paymentRequiredTypes, seconds, submitAbi } from "../web/lib/solver-protocol.ts";
 import type { SolverOffer } from "../web/lib/solver-protocol.ts";
 import { expressionCapability, extractCapability, identifyArtifact } from "../web/lib/work.ts";
 import type { Capability } from "../web/lib/work.ts";
@@ -110,6 +110,27 @@ test("the provider listener accepts signed leases and keeps operator routes priv
       assert.ok(attempt < 60, "The provider did not receive an award.");
       await wait(100);
     }
+    const paymentNotice = async (signer: typeof provider, expires: number) => {
+      const signature = await signer.signTypedData({ domain: chain.domain, types: paymentRequiredTypes, primaryType: "PaymentRequired",
+        message: { intentId: id, validUntil: BigInt(expires) } });
+      return fetch(url + "/api/intents/" + id + "/payment-required", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ validUntil: expires, signature }) });
+    };
+    assert.equal((await paymentNotice(unapproved, validUntil)).status, 403);
+    assert.equal((await paymentNotice(provider, seconds() - 1)).status, 403);
+    assert.equal(exchange.get(id)?.status, "awarded");
+    assert.equal((await paymentNotice(provider, validUntil)).status, 200);
+    assert.equal(exchange.get(id)?.paymentRequired, true);
+    assert.equal(exchange.get(id)?.status, "interrupted");
+    assert.equal(exchange.eligible, 0);
+    assert.equal(await exchange.refund(id), false);
+    const lease = { solver: provider.address, capability: extractCapability, name: "Provider", validUntil } as const;
+    const staleLease = await provider.signTypedData({ domain: chain.domain, types: leaseTypes, primaryType: "SolverLease",
+      message: { ...lease, validUntil: BigInt(validUntil) } });
+    assert.equal(await exchange.register({ ...lease, signature: staleLease }), false);
+    const activityCount = exchange.get(id)?.activities.length;
+    assert.equal((await paymentNotice(provider, validUntil)).status, 200);
+    assert.equal(exchange.get(id)?.activities.length, activityCount);
     const artifact = { kind: "fields", fields: { project: "Haven", release: "9.1", owner: "Folake" } } as const;
     const resultId = identifyArtifact(id, artifact);
     const receipt = await chain.write(provider, chain.escrow, submitAbi, "submit", [id, resultId]);

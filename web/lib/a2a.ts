@@ -4,7 +4,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { z } from "zod";
 import { catalog } from "./catalog.ts";
 import { draftingCapability } from "./handoff.ts";
-import { providerJson } from "./provider-http.ts";
+import { ProviderHttpError, providerJson } from "./provider-http.ts";
 import { isRepositoryPath } from "./repository.ts";
 import { acceptsArtifact, artifactSchema, capabilitySchema, extractCapability, requiredReview } from "./work.ts";
 import type { Artifact, Capability, Work } from "./work.ts";
@@ -95,6 +95,7 @@ const lookupErrorSchema = z.object({
 });
 const dispatchSchema = z.discriminatedUnion("state", [
   z.object({ state: z.literal("sending") }),
+  z.object({ state: z.literal("payment-required") }),
   z.object({ state: z.literal("task"), id: z.string(), contextId: z.string().optional(), endpoint: z.string(),
     protocol: wireVersion.default("0.3"), tenant: z.string().optional(), format: resultFormat.optional() }),
   z.object({ state: z.literal("done"), artifact: artifactSchema }),
@@ -300,7 +301,7 @@ export function createA2aProvider(configuration: unknown, capabilities: Capabili
     return result;
   }
 
-  async function execute(job: Job, work: Work, path: string) {
+  async function execute(job: Job, work: Work, path: string, canSend = true) {
     const saved = await readFile(path, "utf8").catch((error: NodeJS.ErrnoException) => {
       if (error.code !== "ENOENT") throw error;
     });
@@ -310,6 +311,7 @@ export function createA2aProvider(configuration: unknown, capabilities: Capabili
       return previous.artifact;
     }
     if (previous?.state === "sending") throw new A2aDispatchStopped("The prior dispatch is unresolved. Check the job ID with the provider.");
+    if (previous?.state === "payment-required") throw new ProviderHttpError(402);
 
     const remaining = job.deadline * 1000 - Date.now() - 5000;
     if (remaining <= 0) return;
@@ -324,6 +326,7 @@ export function createA2aProvider(configuration: unknown, capabilities: Capabili
       format = previous.format;
       result = await getTask(target, previous.id, previous.contextId, signal);
     } else {
+      if (!canSend) throw new ProviderHttpError(402);
       const current = await refresh();
       const skill = current.bindings.get(work.capability);
       if (!skill) throw new Error("The provider has no approved skill binding for this job.");
@@ -352,7 +355,13 @@ export function createA2aProvider(configuration: unknown, capabilities: Capabili
           parts: [skill.sendJson ? (modern ? { data } : { kind: "data", data }) : (modern ? { text } : { kind: "text", text })],
         },
         configuration: { ...(modern ? { returnImmediately: true } : { blocking: false }), historyLength: 0, acceptedOutputModes: skill.output },
-      }, signal);
+      }, signal).catch(async (error: unknown) => {
+        if (error instanceof ProviderHttpError && error.status === 402) {
+          // The existing sending marker still prevents a second dispatch if this write fails.
+          await saveDispatch(path, { state: "payment-required" }).catch(() => {});
+        }
+        throw error;
+      });
       if (result.kind === "task") {
         await saveDispatch(path, { state: "task", id: result.id, contextId: result.contextId,
           endpoint: target.endpoint.href, protocol: target.protocol, tenant: target.tenant, format });

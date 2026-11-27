@@ -14,6 +14,7 @@ For a release update, the coordinator first awards document extraction. The veri
 - A separate loopback listener exposes only provider routes. It can sit behind an HTTPS proxy so providers can connect from their own hosts. [Remote solver setup](xlayer-testnet.md#connect-independently-operated-solvers)
 - The [exchange](../web/lib/exchange.ts) journals accepted work and transaction state outside the checkout. It reconciles unfinished jobs against X Layer receipts after restart.
 - The [solver](../scripts/solver.ts) connects to a configured HTTPS executor or [A2A coordinator](../web/lib/a2a.ts). It keeps accepted artifacts and known remote task IDs in private storage for recovery.
+- If a provider requires a separate payment, the solver sends a signed notice for the affected job and stops making offers. The coordinator clears its availability and shows when the buyer can recover escrow. After restoring provider access, restart the solver to publish fresh availability. The deployed escrow allows a refund for an awarded job after its deadline.
 - [IntentEscrow](../contracts/IntentEscrow.sol) holds the fee cap and checks authorization, the work and result commitments, and the acceptance policy. The [TapeOut policy](../agent-intents-tapeout/README.md) checks the attested value against the expected value.
 
 The current workspace runs one buyer and one coordinator on a trusted machine. Buyer, awarder and verifier use distinct wallets. The coordinator process uses those accounts to submit the corresponding transactions.

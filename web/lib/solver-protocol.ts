@@ -46,6 +46,9 @@ export const resultProofTypes = {
     { name: "intentId", type: "bytes32" }, { name: "submission", type: "bytes32" }, { name: "resultId", type: "bytes32" },
   ],
 } as const;
+export const paymentRequiredTypes = {
+  PaymentRequired: [{ name: "intentId", type: "bytes32" }, { name: "validUntil", type: "uint64" }],
+} as const;
 export const transferEvent = parseAbi(["event Transfer(address indexed from, address indexed to, uint256 value)"])[0];
 export const submitAbi = parseAbi(["function submit(bytes32 id, bytes32 resultId)"]);
 export const submittedEvent = parseAbi(["event ResultSubmitted(bytes32 indexed id, bytes32 indexed resultId)"])[0];

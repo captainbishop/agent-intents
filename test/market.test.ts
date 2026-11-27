@@ -190,6 +190,10 @@ test("an independent solver calls its external executor after it wins and return
     const { id, work } = JSON.parse(body);
     received.push({ id, path: request.url, idempotencyKey: request.headers["idempotency-key"], work });
     const input = Object.fromEntries(String(work.document).split("\n").map((line) => line.split(": ")));
+    if (input.Project === "Quota") {
+      response.writeHead(402, { "PAYMENT-REQUIRED": "provider-pricing" }).end();
+      return;
+    }
     response.writeHead(200, { "Content-Type": "application/json" });
     response.end(JSON.stringify({ kind: "fields", fields: { project: input.Project, release: input.Release, owner: input.Owner } }));
   });
@@ -232,6 +236,18 @@ test("an independent solver calls its external executor after it wins and return
     assert.equal(result.settlement.paid, "1.75");
     assert.deepEqual(received, [{ id, path: "/run", idempotencyKey: id, work }]);
     assert.deepEqual(result.evidence.artifact, { kind: "fields", fields: { project: "Atlas", release: "6.2", owner: "Tola" } });
+    const refused = await fetch(app.url + "/api/intents", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ work: { ...work, document: work.document.replace("Atlas", "Quota") }, maxFee: "5.00", minutes: 3 }),
+    });
+    assert.equal(refused.status, 202);
+    const { id: refusedId } = await refused.json();
+    const paused = await until(() => fetch(app.url + "/api/intents/" + refusedId).then((reply) => reply.json()),
+      (job) => job.status === "interrupted");
+    assert.equal(paused.paymentRequired, true);
+    assert.equal(paused.settlement, undefined);
+    assert.equal((await getCatalog()).eligible, 0);
+    assert.equal(received.filter(({ id }) => id === refusedId).length, 1);
   } finally {
     worker.kill();
     await app.close();

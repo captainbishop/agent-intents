@@ -11,7 +11,7 @@ export async function providerJson(url: URL, init: RequestInit, limit = 48_000,
   jsonErrorStatuses: readonly number[] = []): Promise<unknown> {
   const response = await fetch(url, { ...init, redirect: "error" });
   if ((!response.ok && !jsonErrorStatuses.includes(response.status)) || !response.body) {
-    await response.body?.cancel();
+    await response.body?.cancel().catch(() => {});
     throw new ProviderHttpError(response.status);
   }
   const reader = response.body.getReader();

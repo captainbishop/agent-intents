@@ -112,7 +112,7 @@ test("the adapter resumes the awarded A2A task and preserves its exact deliverab
     await writeFile(dispatch, JSON.stringify(record));
     disconnected = false;
     cardAvailable = false;
-    assert.deepEqual(await createA2aProvider(settings, capabilities).execute(request, work, dispatch), artifact);
+    assert.deepEqual(await createA2aProvider(settings, capabilities).execute(request, work, dispatch, false), artifact);
     assert.deepEqual(await createA2aProvider(settings, capabilities).execute(request, work, dispatch), artifact);
     assert.deepEqual(methods, ["message/send", "tasks/get", "tasks/get"]);
   } finally {
@@ -325,6 +325,26 @@ test("an uncertain A2A send is never replayed as a new task", async ({ mock }) =
   try {
     await assert.rejects(createA2aProvider(settings, capabilities).execute(request, work, dispatch), /Connection closed/);
     await assert.rejects(createA2aProvider(settings, capabilities).execute(request, work, dispatch), /prior dispatch is unresolved/);
+    assert.equal(sends, 1);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("an A2A payment response stops the same dispatch across restarts", async ({ mock }) => {
+  const directory = await mkdtemp(join(tmpdir(), "agent-intents-a2a-"));
+  const dispatch = join(directory, "dispatch.json");
+  const request = job();
+  let sends = 0;
+  mock.method(globalThis, "fetch", async (_url: URL, init?: RequestInit) => {
+    if (!init?.method) return Response.json(card);
+    sends++;
+    assert.equal(new Headers(init.headers).has("Payment-Signature"), false);
+    return new Response(null, { status: 402, headers: { "Payment-Required": "provider-pricing" } });
+  });
+  try {
+    await assert.rejects(createA2aProvider(settings, capabilities).execute(request, work, dispatch), /HTTP 402/);
+    await assert.rejects(createA2aProvider(settings, capabilities).execute(request, work, dispatch), /HTTP 402/);
     assert.equal(sends, 1);
   } finally {
     await rm(directory, { recursive: true, force: true });

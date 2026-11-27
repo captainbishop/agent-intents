@@ -81,7 +81,7 @@ export function workspaceHandler({ chain, exchange, live, testFixtures, provider
     const path = (request.url ?? "/").split("?", 1)[0];
     const method = request.method;
     const workerRoute = (method === "GET" && (path === "/api/catalog" || /^\/api\/solvers\/0x[\da-f]{40}\/jobs$/i.test(path))) ||
-      (method === "POST" && (path === "/api/solvers" || /^\/api\/intents\/0x[\da-f]{64}\/(?:bids|results)$/.test(path)));
+      (method === "POST" && (path === "/api/solvers" || /^\/api\/intents\/0x[\da-f]{64}\/(?:bids|results|payment-required)$/.test(path)));
     if (providersOnly && !workerRoute) return json(response, 404, { error: "Provider route unavailable." });
     if (access && !workerRoute) {
       const presented = Buffer.from(request.headers.authorization ?? "");
@@ -164,7 +164,7 @@ export function workspaceHandler({ chain, exchange, live, testFixtures, provider
         }
         return json(response, 202, await exchange.create(work, maxFee, minutes, selection, requestId, handoff && { handoff }));
       }
-      const match = /^\/api\/intents\/(0x[\da-f]{64})(?:\/(refund|review|bids|results|draft))?$/.exec(path);
+      const match = /^\/api\/intents\/(0x[\da-f]{64})(?:\/(refund|review|bids|results|draft|payment-required))?$/.exec(path);
       if (match) {
         const id = match[1] as Hex;
         if (method === "GET" && !match[2]) {
@@ -194,6 +194,14 @@ export function workspaceHandler({ chain, exchange, live, testFixtures, provider
           const evidence = resultSchema.safeParse(await readJson(request).catch(() => undefined));
           if (!evidence.success) return json(response, 400, { error: "Provide the submission transaction and a valid result." });
           if (!await exchange.result(id, evidence.data, proof.data)) return json(response, 409, { error: "Evidence does not match an awarded submission." });
+          return json(response, 200, { received: true });
+        }
+        if (method === "POST" && match[2] === "payment-required") {
+          const notice = feedProofSchema.safeParse(await readJson(request).catch(() => undefined));
+          if (!notice.success) return json(response, 400, { error: "Provide a signed payment notice." });
+          if (!await exchange.paymentRequired(id, notice.data.validUntil, notice.data.signature)) {
+            return json(response, 403, { error: "The payment notice could not be verified." });
+          }
           return json(response, 200, { received: true });
         }
         if (method === "POST" && match[2] === "refund") {

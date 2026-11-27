@@ -5,7 +5,7 @@ import type { Address, ContractFunctionArgs, Hex, LocalAccount, PublicClient, Tr
 import { RevertedTransaction, escrowAbi, evidenceTypes, intentTypes } from "./contracts.ts";
 import type { startChain } from "../../test/fixtures/chain.ts";
 import type { connectLiveChain } from "./live-chain.ts";
-import { bidTypes, feedTypes, identifyPayment, leaseTypes, matchesOpenedReceipt, resultProofTypes, seconds, transferEvent } from "./solver-protocol.ts";
+import { bidTypes, feedTypes, identifyPayment, leaseTypes, matchesOpenedReceipt, paymentRequiredTypes, resultProofTypes, seconds, transferEvent } from "./solver-protocol.ts";
 import type { SolverLease, SolverOffer, SolverResult } from "./solver-protocol.ts";
 import { rankOffers, selectionModes, weights } from "./selection.ts";
 import type { Selection, TrackRecord } from "./selection.ts";
@@ -73,6 +73,7 @@ type Job = {
   winner?: RankedOffer;
   award?: Hex;
   evidence?: VerifiedEvidence;
+  paymentRequiredAt?: number;
   policyEvaluated?: boolean;
   settlement?: Settlement;
 };
@@ -107,7 +108,14 @@ export function createExchange(chain: Chain, bidWindowMs: number, restored?: Exc
 }) {
   const jobs = new Map<Hex, Job>(restored?.jobs.map((job) => [job.id, job]));
   const handoffJobs = new Map<Hex, Job>();
-  for (const job of jobs.values()) if (job.parent) handoffJobs.set(job.parent, job);
+  const leaseCutoffs = new Map<Address, number>();
+  for (const job of jobs.values()) {
+    if (job.parent) handoffJobs.set(job.parent, job);
+    if (job.winner && job.paymentRequiredAt && job.paymentRequiredAt + 60 > seconds()) {
+      const { solver } = job.winner;
+      leaseCutoffs.set(solver, Math.max(leaseCutoffs.get(solver) ?? 0, job.paymentRequiredAt + 60));
+    }
+  }
   const registry = new Map<Address, Map<Capability, Profile>>();
   const funding = new Map<Address, Promise<void>>();
   const trackRecords = restored?.trackRecords ?? new Map<Capability, Map<Address, TrackRecord>>(
@@ -164,7 +172,10 @@ export function createExchange(chain: Chain, bidWindowMs: number, restored?: Exc
       }
       await fund;
     }
-    if (validUntil <= seconds()) return false;
+    const cutoff = leaseCutoffs.get(solver) ?? 0;
+    const registeredAt = seconds();
+    if (validUntil <= registeredAt || validUntil <= cutoff) return false;
+    if (cutoff <= registeredAt) leaseCutoffs.delete(solver);
     const profiles = registry.get(solver) ?? new Map<Capability, Profile>();
     if (validUntil > (profiles.get(capability)?.validUntil ?? 0)) profiles.set(capability, { name, capability, validUntil });
     registry.set(solver, profiles);
@@ -183,7 +194,7 @@ export function createExchange(chain: Chain, bidWindowMs: number, restored?: Exc
     if (!valid) return;
     return Array.from(jobs.values()).flatMap((job) => {
       const isOpen = job.status === "matching" && job.acceptingBids && available(solver, job.work.capability);
-      const isWinner = job.winner?.solver === solver && (job.status === "awarded" || job.status === "interrupted") &&
+      const isWinner = !job.paymentRequiredAt && job.winner?.solver === solver && (job.status === "awarded" || job.status === "interrupted") &&
         (!live || approved?.includes(job.work.capability));
       if (job.deadline <= seconds() || !(isOpen || isWinner)) return [];
       const privateInputs = live || job.handoff || job.parent;
@@ -402,6 +413,34 @@ export function createExchange(chain: Chain, bidWindowMs: number, restored?: Exc
     return job.verification;
   }
 
+  async function paymentRequired(id: Hex, validUntil: number, signature: Hex) {
+    const job = jobs.get(id);
+    const solver = job?.winner?.solver;
+    const now = seconds();
+    if (!job?.award || !solver || validUntil <= now || validUntil > now + 60 ||
+      (live && !live.allowlist[solver]?.includes(job.work.capability))) return false;
+    const signed = await verifyTypedData({ address: solver, domain: chain.domain, types: paymentRequiredTypes,
+      primaryType: "PaymentRequired", message: { intentId: id, validUntil: BigInt(validUntil) }, signature,
+    }).catch(() => false);
+    if (!signed || validUntil <= seconds()) return false;
+    if (job.paymentRequiredAt) return true;
+    if (job.settlement || job.verification || job.evidence || job.refundPromise || job.deadline <= seconds() ||
+      (job.status !== "awarded" && job.status !== "interrupted")) return false;
+    const previous = job.status;
+    job.paymentRequiredAt = seconds();
+    job.status = "interrupted";
+    job.activities.push({ kind: "interrupted", time: Date.now() });
+    try { checkpoint(); } catch (error) {
+      job.status = previous;
+      job.paymentRequiredAt = undefined;
+      job.activities.pop();
+      throw error;
+    }
+    registry.delete(solver);
+    leaseCutoffs.set(solver, job.paymentRequiredAt + 60);
+    return true;
+  }
+
   function handleFailure(job: Job, error: unknown) {
     job.acceptingBids = false;
     if (!job.settlement) {
@@ -575,7 +614,7 @@ export function createExchange(chain: Chain, bidWindowMs: number, restored?: Exc
         update(job, "awaiting_review");
         if (job.reviewDecision !== undefined && job.deadline > seconds()) await review(job.id, job.reviewDecision, "");
       } else {
-        update(job, "awarded");
+        update(job, job.paymentRequiredAt ? "interrupted" : "awarded");
       }
     } else {
       update(job, "matching");
@@ -682,6 +721,7 @@ export function createExchange(chain: Chain, bidWindowMs: number, restored?: Exc
       excludedBids: showRanking ? job.excludedBids ?? [] : [],
       winner: job.winner && showBid(job.winner), award: job.award, funding: job.funding,
       policyEvaluated: job.policyEvaluated, evidence: job.evidence, settlement: job.settlement,
+      paymentRequired: Boolean(job.paymentRequiredAt),
       buyerReview: Boolean(job.reviewKey), checklist: "source" in job.work ? job.work.checklist : undefined,
     };
   }
@@ -705,7 +745,7 @@ export function createExchange(chain: Chain, bidWindowMs: number, restored?: Exc
   }
 
   return {
-    create, createDraft, get, refund, review, reviewContext, register, feed, bid, result, snapshot,
+    create, createDraft, get, refund, review, reviewContext, register, feed, bid, result, paymentRequired, snapshot,
     list() {
       return Array.from(jobs.values(), ({ id, work, status, openedAt, parent, handoff }) => ({
         id, capability: work.capability, status, openedAt, step: parent ? "draft" : handoff || handoffJobs.has(id) ? "extract" : undefined,

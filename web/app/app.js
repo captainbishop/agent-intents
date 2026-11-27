@@ -503,7 +503,9 @@ function showArtifact({ artifact, checks }) {
 function render(job) {
   rememberJob(job);
   renderHistory();
-  const [label, tone, stage] = phases[job.status];
+  const [phase, tone, stage] = phases[job.status];
+  const paymentPaused = job.status === "interrupted" && job.paymentRequired;
+  const label = paymentPaused ? "Agent needs payment" : phase;
   const state = $("job-state");
   const refundAvailable = job.status === "interrupted" && Date.now() >= job.deadline * 1000;
   const change = JSON.stringify([job, refundAvailable]);
@@ -588,13 +590,16 @@ function render(job) {
     const outcomeTitle = isPaid ? (isInvoice ? "Invoice matched" : "Work accepted") : job.status === "no_match" ? "No eligible bid" :
       job.policyEvaluated === false ? (isInvoice ? "Payment amount differs" : job.buyerReview ? "Work declined" : "Acceptance rule failed") : "Escrow refunded";
     const outcomeDescription = isPaid ? escape(job.winner.name) + " was paid. " + amount(job.settlement.refunded) + " returned to buyer." :
+      (job.paymentRequired && job.policyEvaluated === undefined ? "The agent required a separate payment. " : "") +
       "The full fee budget was returned to the buyer.";
     outcome.innerHTML = '<div><strong>' + outcomeTitle + '</strong><p>' + outcomeDescription +
       '</p></div><span class="value">' + amount(isPaid ? job.settlement.paid : job.settlement.refunded) + '</span>';
   } else if (job.status === "interrupted") {
     const deadline = new Date(job.deadline * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     outcome.className = "outcome warning";
-    outcome.innerHTML = '<div><strong>Job paused</strong><p>Escrow refund is available after ' + escape(deadline) +
+    const heading = paymentPaused ? "Agent needs payment" : "Job paused";
+    const explanation = paymentPaused ? "The selected agent requires a separate payment to deliver. " : "";
+    outcome.innerHTML = '<div><strong>' + heading + '</strong><p>' + explanation + 'Escrow refund is available after ' + escape(deadline) +
       '.</p></div>' + (refundAvailable ? '<button type="button" class="secondary" data-refund>Refund</button>' : "");
   }
 
