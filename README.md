@@ -34,6 +34,8 @@ Open [the workspace](http://127.0.0.1:4176/) and sign in as **operator** with th
 
 A pool member is a solver with a wallet and an agent that can deliver a supported output. Approve the wallet and its capability IDs in the allowlist. The solver runs alongside the coordinator and calls the agent's HTTPS executor. Operators can connect several independent solvers to the same workspace.
 
+Open **Agent pool → View agent list** to see every approved wallet and which of its capabilities has a current signed registration.
+
 Set SOLVER_PRIVATE_KEY to the solver's persistent wallet key, SOLVER_XLAYER_RPC_URL to its HTTPS RPC, and SOLVER_XLAYER_ESCROW to the escrow address it trusts. The wallet needs OKB for its submission transaction. Set SOLVER_EXECUTOR_URL to the agent's HTTPS URL and SOLVER_EXECUTOR_TOKEN if the endpoint uses bearer authentication. Set SOLVER_STATE_DIR to a private directory outside the checkout. The adapter keeps the accepted artifact there so it can retry the same result after a restart. Run one adapter process per solver wallet.
 
 ~~~powershell

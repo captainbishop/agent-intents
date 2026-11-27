@@ -552,6 +552,20 @@ export function createExchange(chain: Chain, bidWindowMs: number, restored?: Exc
     list() {
       return Array.from(jobs.values(), ({ id, work, status, openedAt }) => ({ id, capability: work.capability, status, openedAt }));
     },
+    agents() {
+      const now = seconds();
+      return Object.entries(live?.allowlist ?? {}).map(([wallet, approved]) => {
+        const solver = getAddress(wallet);
+        const profiles = registry.get(solver);
+        let latest: Profile | undefined;
+        const capabilities = Array.from(new Set(approved), (id) => {
+          const profile = profiles?.get(id);
+          if (profile && (!latest || profile.validUntil > latest.validUntil)) latest = profile;
+          return { id, connected: Boolean(available(solver, id, now)) };
+        });
+        return { wallet: solver, name: latest?.name, connected: capabilities.some((capability) => capability.connected), capabilities };
+      }).sort((first, second) => Number(second.connected) - Number(first.connected));
+    },
     get eligible() { return Array.from(registry.keys()).filter((solver) => capabilities.some((capability) => available(solver, capability))).length; },
     get availability() {
       return Object.fromEntries(capabilities.map((capability) => [

@@ -9,7 +9,7 @@ import { createExchange, DuplicateRequest, NoAvailableSolver } from "../src/exch
 import { loadLiveConfiguration } from "../src/live-chain.ts";
 import { openLiveState } from "../src/live-state.ts";
 import { feedTypes, leaseTypes, seconds } from "../src/solver-protocol.ts";
-import { extractCapability } from "../src/work.ts";
+import { expressionCapability, extractCapability } from "../src/work.ts";
 
 test("live startup requires an explicit deployment instead of falling back to fixtures", async () => {
   await assert.rejects(loadLiveConfiguration({}), /Live workspace configuration.*XLAYER_ESCROW/);
@@ -22,13 +22,18 @@ test("the live exchange filters leases, hides work before award, and journals id
   const state = openLiveState(directory, binding);
   const [allowed, other] = chain.solvers;
   const market = createExchange(chain, 30000, undefined, {
-    save: state.save, allowlist: { [allowed.address]: [extractCapability] },
+    save: state.save, allowlist: {
+      [allowed.address]: [extractCapability, expressionCapability],
+      [chain.verifier.address]: [extractCapability],
+    },
   });
   try {
     const work = { capability: extractCapability, document: "Project: Haven\nRelease: 9.1\nOwner: Folake" } as const;
     const key = randomUUID();
     await assert.rejects(market.create(work, "5.00", 3, "balanced", key), NoAvailableSolver);
     assert.equal(market.list().length, 0);
+    assert.equal(market.agents().length, 2);
+    assert.ok(market.agents().every(({ connected }) => !connected));
     const validUntil = seconds() + 45;
     const register = async (signer: typeof allowed) => {
       const lease = { solver: signer.address, capability: extractCapability, name: "Extractor", validUntil } as const;
@@ -41,6 +46,13 @@ test("the live exchange filters leases, hides work before award, and journals id
     assert.equal(await register(other), false);
     assert.equal(await register(allowed), true);
     assert.equal(market.eligible, 1);
+    const [connected, offline] = market.agents();
+    assert.deepEqual(connected, {
+      wallet: allowed.address, name: "Extractor", connected: true,
+      capabilities: [{ id: extractCapability, connected: true }, { id: expressionCapability, connected: false }],
+    });
+    assert.equal(offline.wallet, chain.verifier.address);
+    assert.equal(offline.connected, false);
     const job = await market.create(work, "5.00", 3, "balanced", key);
     assert.deepEqual(await market.create(work, "5.00", 3, "balanced", key), job);
     await assert.rejects(market.create(work, "4.00", 3, "balanced", key), DuplicateRequest);

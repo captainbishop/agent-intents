@@ -117,6 +117,17 @@ h1 { margin: 0; font: 720 clamp(39px, 5.3vw, 76px)/1 var(--display); letter-spac
 }
 .sample-result p { font-size: 13px; color: #c0cbb9; }
 .pool-note { margin: 16px 0 0; color: #ced6c8; font-size: 14px; line-height: 1.55; }
+.agent-directory { margin-top: 14px; border-top: 1px solid #495443; }
+.agent-directory summary { min-height: 44px; align-content: center; font-size: 14px; font-weight: 650; }
+.agent-directory summary:focus-visible { outline-color: #d7f65e; }
+.agent-list, .agent-capabilities { list-style: none; margin: 0; padding: 0; }
+.agent-entry { border-top: 1px solid #495443; padding-block: 12px; }
+.agent-entry-header { display: flex; justify-content: space-between; align-items: baseline; gap: 6px 12px; flex-wrap: wrap; }
+.agent-entry-header strong { overflow-wrap: anywhere; font-size: 14px; }
+.agent-entry code { display: block; color: #c0cbb9; overflow-wrap: anywhere; margin: 4px 0 9px; font-size: 12px; }
+.agent-capabilities li { display: flex; justify-content: space-between; gap: 6px 12px; flex-wrap: wrap; padding-block: 3px; font-size: 13px; }
+.agent-connection, .directory-message { color: #c0cbb9; font-size: 13px; }
+.agent-connection.connected { color: #d7f65e; }
 .next-step, .activity-card { margin-top: clamp(28px, 5vh, 54px); }
 #clarification, .activity-card { max-width: 860px; margin-inline: auto; }
 .confirmation-grid { display: grid; grid-template-columns: minmax(0, 1.06fr) minmax(0, .94fr); gap: 24px; align-items: start; }

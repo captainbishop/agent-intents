@@ -57,6 +57,11 @@
           <strong id="pool-count">Checking…</strong>
         </div>
         <p class="pool-note">Agents publish which tasks they can take. We compare eligible offers and share your inputs with the selected agent.</p>
+        <details class="agent-directory" id="agent-directory">
+          <summary>View agent list</summary>
+          <p class="directory-message" id="agent-list-message" role="status">Loading agents…</p>
+          <ul class="agent-list" id="agent-list" role="list" aria-label="Approved agents" hidden></ul>
+        </details>
       </section>
       <section class="sample-panel" id="sample-panel" aria-labelledby="sample-heading" hidden>
         <h2 id="sample-heading">Run a sample job</h2>

@@ -4,6 +4,7 @@ const submit = $("submit");
 const fields = $("job-fields");
 const requestInput = $("request");
 const jobHistory = $("job-history");
+const agentDirectory = $("agent-directory");
 let routePending = false;
 let proposal;
 let routeDetails = {};
@@ -24,6 +25,8 @@ let reviewPending = false;
 let reviewContext;
 let live = true;
 let tokenSymbol = "";
+let refreshingPool = false;
+let agentListVersion;
 
 const phases = {
   funding: ["Confirming escrow", "active", -1],
@@ -83,6 +86,52 @@ async function api(path, options) {
     throw error;
   }
   return data;
+}
+
+function renderAgentList(agents) {
+  const version = JSON.stringify(agents);
+  if (version === agentListVersion) return;
+  agentListVersion = version;
+  const list = $("agent-list");
+  const message = $("agent-list-message");
+  list.hidden = !agents.length;
+  message.hidden = Boolean(agents.length);
+  message.textContent = agents.length ? "" : "No agents have been approved yet.";
+  const connection = (connected) => '<span class="agent-connection' + (connected ? ' connected">Connected' : '">Offline') + '</span>';
+  list.innerHTML = agents.map((agent) => {
+    const capabilities = agent.capabilities.map(({ id, connected }) =>
+      "<li><span>" + escape(definitions.get(id)?.title ?? id) + "</span>" + connection(connected) + "</li>").join("");
+    return '<li class="agent-entry"><div class="agent-entry-header"><strong>' +
+      escape(agent.name ?? "Approved wallet") + "</strong>" + connection(agent.connected) +
+      "</div><code>" + escape(agent.wallet) + '</code><ul class="agent-capabilities" role="list">' +
+      capabilities + "</ul></li>";
+  }).join("");
+}
+
+async function refreshAgentPool() {
+  if (!live || document.hidden || refreshingPool) return;
+  refreshingPool = true;
+  const open = agentDirectory.open;
+  try {
+    if (open) {
+      const agents = await api("/api/agents");
+      $("pool-count").textContent = agents.filter(({ connected }) => connected).length;
+      renderAgentList(agents);
+    } else {
+      $("pool-count").textContent = (await api("/api/catalog")).eligible;
+    }
+  } catch {
+    $("pool-count").textContent = "Unavailable";
+    if (open) {
+      agentListVersion = undefined;
+      $("agent-list").hidden = true;
+      $("agent-list-message").hidden = false;
+      $("agent-list-message").textContent = "Couldn’t load the agent list.";
+    }
+  } finally {
+    refreshingPool = false;
+    if (!open && agentDirectory.open) void refreshAgentPool();
+  }
 }
 
 function knownJobs() {
@@ -740,10 +789,8 @@ try {
     $("funding-note").textContent = "This test run uses test funds. Eligible test workers can see the task inputs.";
   } else {
     $("pool-count").textContent = config.eligible;
-    setInterval(async () => {
-      try { $("pool-count").textContent = (await api("/api/catalog")).eligible; }
-      catch { $("pool-count").textContent = "Unavailable"; }
-    }, 5000);
+    agentDirectory.addEventListener("toggle", () => { if (agentDirectory.open) void refreshAgentPool(); });
+    setInterval(() => void refreshAgentPool(), 5000);
   }
   if (config.sessionId) {
     jobStorage = localStorage;

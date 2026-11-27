@@ -142,6 +142,7 @@ export async function startApplication({ port = 4176, bidWindowMs, xlayerFork = 
           sessionId: live ? chain.escrow + "." + chain.buyer.address : session?.id,
         });
       }
+      if (method === "GET" && path === "/api/agents" && live) return json(response, 200, exchange.agents());
       if (method === "GET" && path === "/api/jobs" && live) return json(response, 200, exchange.list());
       if (method === "POST" && path === "/api/route") {
         const input = routeRequestSchema.safeParse(await readJson(request).catch(() => undefined));
