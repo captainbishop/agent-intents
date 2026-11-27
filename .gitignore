@@ -1,3 +1,29 @@
+# Installed dependencies, caches, and generated output
 node_modules/
-.env
+dist/
+coverage/
+out/
+cache/
+artifacts/
+*.tsbuildinfo
 *.log
+
+# Private configuration and key material
+.env
+.env.*
+.npmrc
+*.key
+*.pem
+*.p12
+*.pfx
+keystore/
+wallets/
+
+# Local working material and exported evidence
+work/
+private/
+.scratch/
+.codex/
+SPEC.md
+screenshots/
+*.zip
