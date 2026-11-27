@@ -3,7 +3,7 @@ import { after, before, test } from "node:test";
 import { startApplication } from "../src/server.ts";
 
 let app: Awaited<ReturnType<typeof startApplication>>;
-before(async () => { app = await startApplication({ port: 0, bidWindowMs: 250 }); });
+before(async () => { app = await startApplication({ port: 0, bidWindowMs: 850 }); });
 after(async () => { await app?.close(); });
 
 async function submit(scenario: string, maxFee = "5.00") {
@@ -22,14 +22,14 @@ async function submit(scenario: string, maxFee = "5.00") {
   assert.fail("The job still has no outcome.");
 }
 
-test("a buyer posts one job, two solvers bid, and the contract pays only the chosen solver", async () => {
+test("a buyer posts one job, three solvers bid, and the contract pays only the chosen solver", async () => {
   const result = await submit("matched");
   assert.equal(result.status, "paid");
-  assert.equal(result.bids.length, 2);
-  assert.equal(result.winner.name, "Ledger Scout");
-  assert.equal(result.winner.fee, "2.40");
-  assert.equal(result.settlement.paid, "2.40");
-  assert.equal(result.settlement.refunded, "2.60");
+  assert.equal(result.bids.length, 3);
+  assert.equal(result.winner.name, "Chain Indexer");
+  assert.equal(result.winner.fee, "1.60");
+  assert.equal(result.settlement.paid, "1.60");
+  assert.equal(result.settlement.refunded, "3.40");
   assert.match(result.settlement.transaction, /^0x[\da-f]{64}$/i);
 });
 

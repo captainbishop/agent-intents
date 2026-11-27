@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import { setTimeout as wait } from "node:timers/promises";
 import { startApplication } from "../src/server.ts";
 
-const app = await startApplication({ port: 0, bidWindowMs: 500, xlayerFork: true });
+const app = await startApplication({ port: 0, bidWindowMs: 1100, xlayerFork: true });
 try {
   const catalog = await fetch(app.url + "/api/catalog").then((response) => response.json());
   assert.equal(catalog.processorSource, "xlayer-fork");
   assert.match(catalog.publication, /^0x[\da-f]{64}$/i);
   for (const [scenario, status, paid, refunded] of [
-    ["matched", "paid", "2.40", "2.60"],
+    ["matched", "paid", "1.60", "3.40"],
     ["short", "refunded", "0.00", "5.00"],
   ]) {
     const posted = await fetch(app.url + "/api/intents", {
@@ -23,7 +23,7 @@ try {
       if (job.status === "interrupted") assert.fail("An X Layer fork job was interrupted: " + id);
       if (job.settlement) {
         assert.equal(job.status, status);
-        assert.equal(job.bids.length, 2);
+        assert.equal(job.bids.length, 3);
         assert.equal(job.settlement.paid, paid);
         assert.equal(job.settlement.refunded, refunded);
         console.log(status + " via X Layer processor. Settlement transaction on local fork " + job.settlement.transaction);

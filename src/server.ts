@@ -1,12 +1,17 @@
 import { createServer } from "node:http";
+import { spawn } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { setTimeout as wait } from "node:timers/promises";
 import { z } from "zod";
 import type { Hex } from "viem";
+import { getAddress } from "viem";
 import { projectRoot, startChain } from "./chain.ts";
 import { createExchange, invoice } from "./exchange.ts";
+import { invoiceCapability, leaseSchema, offerSchema, resultSchema } from "./solver-protocol.ts";
 
 const requestSchema = z.object({
   scenario: z.enum(["matched", "short"]),
@@ -40,13 +45,14 @@ async function readJson(request: IncomingMessage): Promise<unknown> {
   return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
 }
 
-export async function startApplication({ port = 4176, bidWindowMs = 3000, xlayerFork = false } = {}) {
+export async function startApplication({ port = 4176, bidWindowMs = 3000, xlayerFork = false, autoSolvers = true } = {}) {
   const html = await readFile(join(projectRoot, "web", "index.html"));
   const css = await readFile(join(projectRoot, "web", "styles.css"));
   const js = await readFile(join(projectRoot, "web", "app.js"));
   const assetBody = { "index.html": html, "styles.css": css, "app.js": js };
   const chain = await startChain({ xlayerFork });
   const exchange = createExchange(chain, bidWindowMs);
+  const demoSolvers: ChildProcess[] = [];
 
   const server = createServer(async (request, response) => {
     const host = request.headers.host ?? "";
@@ -77,7 +83,19 @@ export async function startApplication({ port = 4176, bidWindowMs = 3000, xlayer
           invoice, eligible: exchange.eligible, chainId: chain.domain.chainId, escrow: chain.escrow,
           processor: chain.processor, circuitId: chain.circuitId.toString(), gates: chain.policy.gates, netlistHash: chain.policy.hash,
           processorSource: chain.processorSource, publication: chain.publication,
+          capability: invoiceCapability, rpcUrl: chain.rpcUrl, token: chain.token,
         });
+      }
+      if (method === "POST" && path === "/api/solvers") {
+        const registration = leaseSchema.safeParse(await readJson(request).catch(() => undefined));
+        if (!registration.success) return json(response, 400, { error: "Provide a signed solver lease." });
+        if (!await exchange.register(registration.data)) return json(response, 403, { error: "Solver lease declined." });
+        return json(response, 200, { expires: registration.data.validUntil });
+      }
+      const solverFeed = /^\/api\/solvers\/(0x[\da-f]{40})\/jobs$/i.exec(path);
+      if (method === "GET" && solverFeed) {
+        const jobs = exchange.feed(getAddress(solverFeed[1].toLowerCase()));
+        return jobs ? json(response, 200, jobs) : json(response, 403, { error: "Refresh the solver lease." });
       }
       if (method === "POST" && path === "/api/intents") {
         const body = await readJson(request).catch(() => undefined);
@@ -88,14 +106,26 @@ export async function startApplication({ port = 4176, bidWindowMs = 3000, xlayer
         const id = await exchange.create(input.data.scenario, input.data.maxFee, input.data.minutes);
         return json(response, 202, { id });
       }
-      const match = /^\/api\/intents\/(0x[\da-f]{64})(\/refund)?$/.exec(path);
+      const match = /^\/api\/intents\/(0x[\da-f]{64})(?:\/(refund|bids|results))?$/.exec(path);
       if (match) {
         const id = match[1] as Hex;
         if (method === "GET" && !match[2]) {
           const job = exchange.get(id);
           if (job) return json(response, 200, job);
         }
-        if (method === "POST" && match[2]) {
+        if (method === "POST" && match[2] === "bids") {
+          const offer = offerSchema.safeParse(await readJson(request).catch(() => undefined));
+          if (!offer.success) return json(response, 400, { error: "Provide one signed bid within the job terms." });
+          if (!await exchange.bid(id, offer.data)) return json(response, 409, { error: "Bid declined." });
+          return json(response, 200, { received: true });
+        }
+        if (method === "POST" && match[2] === "results") {
+          const evidence = resultSchema.safeParse(await readJson(request).catch(() => undefined));
+          if (!evidence.success) return json(response, 400, { error: "Provide the submitted transfer reference." });
+          if (!await exchange.result(id, evidence.data)) return json(response, 409, { error: "Evidence does not match an awarded submission." });
+          return json(response, 200, { received: true });
+        }
+        if (method === "POST" && match[2] === "refund") {
           if (await exchange.refund(id)) return json(response, 200, exchange.get(id));
           return json(response, 409, { error: "This job is not ready for a timeout refund." });
         }
@@ -118,19 +148,47 @@ export async function startApplication({ port = 4176, bidWindowMs = 3000, xlayer
   }
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Invalid application address");
+  const url = "http://127.0.0.1:" + address.port;
+  async function close() {
+    for (const child of demoSolvers) child.kill();
+    exchange.stop();
+    await new Promise<void>((accept, reject) => server.close((error) => error ? reject(error) : accept()));
+    chain.stop();
+  }
+  if (autoSolvers) {
+    const profiles = [
+      ["Ledger Scout", "2.40", "40", "logs"],
+      ["Receipt Atlas", "3.10", "6", "receipts"],
+      ["Chain Indexer", "1.60", "100", "transactions"],
+    ];
+    const solverEnvironment: NodeJS.ProcessEnv = {};
+    for (const key of ["SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG"]) {
+      if (process.env[key] !== undefined) solverEnvironment[key] = process.env[key];
+    }
+    const failures: string[] = [];
+    for (const profile of profiles) {
+      const child = spawn(process.execPath, [join(projectRoot, "scripts", "solver.ts"), url, ...profile], {
+        windowsHide: true, stdio: ["ignore", "ignore", "inherit"], env: solverEnvironment,
+      });
+      child.on("error", (error) => { failures.push(error.message); });
+      child.on("exit", (code) => { if (code !== 0) failures.push(profile[0] + " exited before startup"); });
+      demoSolvers.push(child);
+    }
+    const readyBy = Date.now() + (xlayerFork ? 45000 : 12000);
+    while (exchange.eligible < profiles.length && !failures.length && Date.now() < readyBy) await wait(100);
+    if (exchange.eligible < profiles.length) {
+      await close();
+      throw new Error("The sample solver processes did not join. " + failures.join(" "));
+    }
+  }
 
-  return {
-    url: "http://127.0.0.1:" + address.port,
-    async close() {
-      await new Promise<void>((accept, reject) => server.close((error) => error ? reject(error) : accept()));
-      chain.stop();
-    },
-  };
+  return { url, close };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const app = await startApplication({
     port: Number(process.env.PORT ?? "4176"), xlayerFork: process.argv.includes("--xlayer-fork"),
+    autoSolvers: !process.argv.includes("--external-only"),
   });
   console.log("Agent Intents is ready at " + app.url);
   for (const signal of ["SIGINT", "SIGTERM"] as const) {

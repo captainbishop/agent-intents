@@ -10,6 +10,7 @@ import { generatePrivateKey, mnemonicToAccount, privateKeyToAccount } from "viem
 import solc from "solc";
 import { buildInvoicePolicy } from "./policy.ts";
 import { installForkPolicy } from "./tapeout-fork.ts";
+export { bidTypes } from "./solver-protocol.ts";
 
 export const projectRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const tokenAbi = parseAbi([
@@ -28,6 +29,7 @@ export const escrowAbi = parseAbi([
   "function settle(bytes32 id, uint32 actualCents, bytes signature)",
   "function refund(bytes32 id)",
   "function policyHash() view returns (bytes32)",
+  "event ResultSubmitted(bytes32 indexed id, bytes32 indexed paymentId)",
   "event JobClosed(bytes32 indexed id, uint256 paid, uint256 refunded)",
   "event PolicyEvaluated(bytes32 indexed id, uint256 indexed circuitId, uint32 actualCents, bool accepted)",
 ]);
@@ -38,13 +40,6 @@ export const intentTypes = {
     { name: "invoiceId", type: "bytes32" }, { name: "expectedCents", type: "uint32" },
     { name: "maxFee", type: "uint256" }, { name: "deadline", type: "uint64" },
     { name: "nonce", type: "uint256" }, { name: "policyHash", type: "bytes32" },
-  ],
-} as const;
-export const bidTypes = {
-  Bid: [
-    { name: "intentId", type: "bytes32" }, { name: "solver", type: "address" },
-    { name: "fee", type: "uint256" }, { name: "etaSeconds", type: "uint32" },
-    { name: "validUntil", type: "uint64" },
   ],
 } as const;
 export const evidenceTypes = {
@@ -191,10 +186,17 @@ export async function startChain({ xlayerFork = false } = {}) {
     ]);
     const domain = { name: "AgentIntents", version: "1", chainId: chain.id, verifyingContract: escrow };
     const policyHash = await publicClient.readContract({ abi: escrowAbi, address: escrow, functionName: "policyHash" });
+    const testClient = createTestClient({ chain, transport, mode: "anvil" });
 
     return {
       publicClient, buyer, coordinator, verifier, payer, solvers, domain, escrow, token, ...fixture, policy, policyHash,
       tokenAbi, write, stop: () => child.kill(), processorSource: xlayerFork ? "xlayer-fork" : "local",
+      rpcUrl: chain.rpcUrls.default.http[0],
+      async fundSolver(address: Address) {
+        if (await publicClient.getBalance({ address }) < 10n ** 17n) {
+          await testClient.setBalance({ address, value: 10n ** 18n });
+        }
+      },
     };
   } catch (error) {
     child.kill();
