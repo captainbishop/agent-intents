@@ -42,7 +42,7 @@
         </div>
         <form id="request-form" class="card composer" autocomplete="off">
           <label for="request" class="visually-hidden">What do you need done?</label>
-          <textarea id="request" name="request" rows="5" required maxlength="5500" placeholder="Extract the project, release, and owner into JSON…" aria-describedby="request-hint"></textarea>
+          <textarea id="request" name="request" rows="5" required maxlength="5500" placeholder="Turn these release notes into a customer update…" aria-describedby="request-hint"></textarea>
           <p id="request-error" class="form-error" role="alert" hidden></p>
           <div class="composer-actions">
             <p id="request-hint">Review what will be shared before delegating.</p>
@@ -163,6 +163,11 @@
       </div>
       <div id="announcement" class="visually-hidden" role="status"></div>
       <p id="activity-error" class="form-error" role="status" hidden></p>
+      <section id="handoff-panel" aria-labelledby="handoff-title" hidden>
+        <h2 id="handoff-title"></h2>
+        <p class="input-hint" id="handoff-status"></p>
+        <button type="button" class="secondary" id="handoff-link" hidden></button>
+      </section>
       <ol class="dispatch" id="dispatch" aria-label="Job progress" hidden>
         <li><span>Find an agent</span><span class="visually-hidden"></span></li>
         <li><span>Get the result</span><span class="visually-hidden"></span></li>

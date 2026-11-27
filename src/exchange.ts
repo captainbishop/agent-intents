@@ -1,7 +1,7 @@
 import { setTimeout as wait } from "node:timers/promises";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { BaseError, ContractFunctionRevertedError, getAddress, hashTypedData, isAddressEqual, keccak256, parseEventLogs, stringToHex, verifyTypedData } from "viem";
-import type { Address, Hex, LocalAccount, PublicClient, TransactionReceipt } from "viem";
+import type { Address, ContractFunctionArgs, Hex, LocalAccount, PublicClient, TransactionReceipt } from "viem";
 import { RevertedTransaction, escrowAbi, evidenceTypes, intentTypes } from "./chain.ts";
 import type { startChain } from "./chain.ts";
 import type { connectLiveChain } from "./live-chain.ts";
@@ -11,6 +11,8 @@ import { rankOffers, selectionModes, weights } from "./selection.ts";
 import type { Selection, TrackRecord } from "./selection.ts";
 import { capabilities, checkArtifact, identifyArtifact, invoice, invoiceCapability, requiredReview, targetValue, workCommitment } from "./work.ts";
 import type { Artifact, Capability, Work, WorkCheck, WorkRequest } from "./work.ts";
+import { draftingCapability, draftingWork } from "./handoff.ts";
+import type { CommunicationHandoff } from "./handoff.ts";
 const baseUnitsPerCent = 10000n;
 const dollars = (amount: bigint) => (amount / 1000000n).toString() + "." + (amount % 1000000n / baseUnitsPerCent).toString().padStart(2, "0");
 
@@ -32,6 +34,9 @@ type VerifiedEvidence = { resultId: Hex; submission: Hex } & (
   { transaction: Hex; logIndex: number; actual: string } |
   { artifact: Artifact; checks: WorkCheck[] }
 );
+type Handoff = { brief: CommunicationHandoff; maxFee: string; deadline: number; reviewKey?: Buffer };
+type Step = { handoff: CommunicationHandoff } | { parent: Hex; deadline: number };
+type FundingTerms = ContractFunctionArgs<typeof escrowAbi, "nonpayable", "open">;
 type Job = {
   id: Hex;
   work: Work;
@@ -45,12 +50,16 @@ type Job = {
   searchEnd?: bigint;
   budget: bigint;
   funding: Hex;
+  pendingOpen?: FundingTerms;
   activities: Activity[];
   bids: Map<Address, Offer>;
   acceptingBids: boolean;
   refundPromise?: Promise<boolean>;
   expiryTimer?: NodeJS.Timeout;
   auctionTimer?: NodeJS.Timeout;
+  handoffTimer?: NodeJS.Timeout;
+  handoff?: Handoff;
+  parent?: Hex;
   auctionClosesAt?: number;
   requestId?: string;
   requestHash?: Hex;
@@ -64,7 +73,7 @@ type Job = {
   settlement?: Settlement;
 };
 type Profile = Pick<SolverLease, "name" | "capability" | "validUntil">;
-type StoredJob = Omit<Job, "expiryTimer" | "auctionTimer" | "refundPromise" | "verification">;
+type StoredJob = Omit<Job, "expiryTimer" | "auctionTimer" | "handoffTimer" | "refundPromise" | "verification">;
 export type ExchangeSnapshot = {
   jobs: StoredJob[];
   nonce: bigint;
@@ -84,6 +93,8 @@ export function createExchange(chain: Chain, bidWindowMs: number, restored?: Exc
   allowlist: Record<Address, Capability[]>;
 }) {
   const jobs = new Map<Hex, Job>(restored?.jobs.map((job) => [job.id, job]));
+  const handoffJobs = new Map<Hex, Job>();
+  for (const job of jobs.values()) if (job.parent) handoffJobs.set(job.parent, job);
   const registry = new Map<Address, Map<Capability, Profile>>();
   const funding = new Map<Address, Promise<void>>();
   const trackRecords = restored?.trackRecords ?? new Map<Capability, Map<Address, TrackRecord>>(
@@ -97,7 +108,7 @@ export function createExchange(chain: Chain, bidWindowMs: number, restored?: Exc
   const background = new Set<Promise<void>>();
 
   function snapshot(): ExchangeSnapshot {
-    const stored = Array.from(jobs.values(), ({ expiryTimer, auctionTimer, refundPromise, verification, ...job }) => job);
+    const stored = Array.from(jobs.values(), ({ expiryTimer, auctionTimer, handoffTimer, refundPromise, verification, ...job }) => job);
     return { jobs: stored, nonce: nextNonce, trackRecords };
   }
 
@@ -105,9 +116,19 @@ export function createExchange(chain: Chain, bidWindowMs: number, restored?: Exc
     live?.save(snapshot());
   }
 
+  function serializeOpen<T>(operation: () => Promise<T>) {
+    const accepted = acceptanceQueue.then(operation);
+    acceptanceQueue = accepted.then(() => {}, () => {});
+    return accepted;
+  }
+
   function available(solver: Address, capability: Capability, now = seconds()) {
     const profile = registry.get(solver)?.get(capability);
     return profile && profile.validUntil > now ? profile : undefined;
+  }
+
+  function hasProvider(capability: Capability) {
+    return Array.from(registry.keys()).some((solver) => available(solver, capability));
   }
 
   async function register(lease: SolverLease) {
@@ -152,9 +173,10 @@ export function createExchange(chain: Chain, bidWindowMs: number, restored?: Exc
       const isWinner = job.winner?.solver === solver && (job.status === "awarded" || job.status === "interrupted") &&
         (!live || approved?.includes(job.work.capability));
       if (job.deadline <= seconds() || !(isOpen || isWinner)) return [];
+      const privateInputs = live || job.handoff || job.parent;
       return [{
         id: job.id, state: isOpen ? "open" : "awarded", capability: job.work.capability,
-        work: live && isOpen ? undefined : job.work, specHash: job.specHash, buyerReview: requiredReview(job.work),
+        work: privateInputs && isOpen ? undefined : job.work, specHash: job.specHash, buyerReview: requiredReview(job.work),
         funding: job.funding, award: job.award, startBlock: job.startBlock.toString(), endBlock: job.searchEnd?.toString(),
         deadline: job.deadline, maxFee: job.budget.toString(),
       }];
@@ -190,6 +212,27 @@ export function createExchange(chain: Chain, bidWindowMs: number, restored?: Exc
     job.status = status;
     job.activities.push({ kind: status, time: Date.now() });
     try { checkpoint(); } catch { console.error("Could not save workspace state for", job.id); }
+    if (status === "paid") scheduleHandoff(job);
+  }
+
+  function canStartDraft(deadline: number) {
+    return Date.now() + bidWindowMs + 5000 < deadline * 1000;
+  }
+
+  function scheduleHandoff(job: Job, delay = 0) {
+    const { handoff, evidence } = job;
+    if (stopping || job.handoffTimer || job.status !== "paid" || !job.policyEvaluated || !handoff || handoffJobs.has(job.id) ||
+      !canStartDraft(handoff.deadline) || !evidence || !("artifact" in evidence) || evidence.artifact.kind !== "fields") return;
+    const work = draftingWork(handoff.brief, evidence.artifact);
+    job.handoffTimer = setTimeout(() => {
+      job.handoffTimer = undefined;
+      const draft = create(work, handoff.maxFee, 0, job.selection, "handoff:" + job.id, { parent: job.id, deadline: handoff.deadline })
+        .catch((error: unknown) => {
+          if (!(error instanceof NoAvailableSolver)) console.error("Could not open draft for", job.id);
+          scheduleHandoff(job, 2500);
+        });
+      runInBackground(job, draft);
+    }, delay).unref();
   }
 
   function recordClosure(job: Job, receipt: TransactionReceipt) {
@@ -416,16 +459,51 @@ export function createExchange(chain: Chain, bidWindowMs: number, restored?: Exc
     }, 4000).unref();
   }
 
+  async function fundJob(job: Job, authorization: FundingTerms, needsApproval = true) {
+    if (needsApproval) await chain.write(chain.buyer, chain.token, chain.tokenAbi, "approve", [chain.escrow, job.budget]);
+    const receipt = await chain.write(chain.coordinator, chain.escrow, escrowAbi, "open", authorization);
+    job.funding = receipt.transactionHash;
+    job.startBlock = receipt.blockNumber;
+    job.pendingOpen = undefined;
+    jobs.set(job.id, job);
+    if (job.parent) handoffJobs.set(job.parent, job);
+    update(job, "matching");
+    scheduleExpiry(job);
+    runInBackground(job, prepareAuction(job));
+  }
+
   async function reconcileLiveJob(job: Job) {
     if (!liveChain || job.settlement || job.status === "funding_failed" || job.verification || job.refundPromise) return;
     const { events: [opened, awarded, closed], finalizedTime } = await liveChain.jobEvents(job.id, job.startBlock);
     if (!opened?.transactionHash || opened.blockNumber === null) {
       if (job.funding !== "0x") throw new Error("Missing opening transaction for " + job.id);
-      if (finalizedTime >= job.deadline) update(job, "funding_failed");
-      else scheduleRecovery(job);
+      if (finalizedTime >= job.deadline) {
+        job.pendingOpen = undefined;
+        update(job, "funding_failed");
+        return;
+      }
+      if (job.pendingOpen && hasProvider(job.work.capability)) {
+        await serializeOpen(async () => {
+          const authorization = job.pendingOpen;
+          if (stopping || !authorization || !canStartDraft(job.deadline) || !hasProvider(job.work.capability) ||
+            (job.handoff && !hasProvider(draftingCapability))) return;
+          const [intent] = authorization;
+          // Reuse the original nonce so a recovered funding request can lock the fee only once.
+          const token = { address: chain.token, abi: chain.tokenAbi } as const;
+          const [used, balance, allowance] = await Promise.all([
+            liveChain.publicClient.readContract({ address: chain.escrow, abi: escrowAbi,
+              functionName: "usedNonces", args: [intent.principal, intent.nonce] }),
+            liveChain.publicClient.readContract({ ...token, functionName: "balanceOf", args: [intent.principal] }),
+            liveChain.publicClient.readContract({ ...token, functionName: "allowance", args: [intent.principal, chain.escrow] }),
+          ]);
+          if (!used && balance >= job.budget) await fundJob(job, authorization, allowance < job.budget);
+        });
+      }
+      if (job.funding === "0x") scheduleRecovery(job);
       return;
     }
     job.funding = opened.transactionHash;
+    job.pendingOpen = undefined;
     job.startBlock = opened.blockNumber;
     if (awarded?.transactionHash && !job.winner) {
       const winner = parseEventLogs({ abi: escrowAbi, eventName: "SolverAwarded", logs: [awarded] })[0];
@@ -457,24 +535,32 @@ export function createExchange(chain: Chain, bidWindowMs: number, restored?: Exc
     scheduleExpiry(job);
   }
 
-  async function create(request: WorkRequest, maxFee: string, minutes: number, selection: Selection, requestId?: string) {
-    const accepted = acceptanceQueue.then(async () => {
-      const requestHash = requestId ? keccak256(stringToHex(JSON.stringify([request, maxFee, minutes, selection]))) : undefined;
+  async function create(request: WorkRequest, maxFee: string, minutes: number, selection: Selection, requestId?: string, step?: Step) {
+    return serializeOpen(async () => {
+      const terms = [request, maxFee, minutes, selection, ...(step ? [step] : [])];
+      const requestHash = requestId ? keccak256(stringToHex(JSON.stringify(terms))) : undefined;
       const existing = requestId ? Array.from(jobs.values()).find((job) => job.requestId === requestId) : undefined;
       if (existing) {
         if (existing.requestHash !== requestHash) throw new DuplicateRequest();
-        return { id: existing.id, reviewKey: !live ? existing.reviewKey?.toString("hex") : undefined };
+        return { id: existing.id, reviewKey: !live ? (existing.handoff?.reviewKey ?? existing.reviewKey)?.toString("hex") : undefined };
       }
       if (!live && jobs.size >= 100) throw new Error("Integration test session is full.");
-      if (live && (request.capability === invoiceCapability ||
-        !Array.from(registry.keys()).some((solver) => available(solver, request.capability)))) throw new NoAvailableSolver();
+      if ((live || step) && (request.capability === invoiceCapability || !hasProvider(request.capability))) throw new NoAvailableSolver();
+      const followup = step && "handoff" in step ? step.handoff : undefined;
+      const upstream = step && "parent" in step ? step : undefined;
+      if (followup && !hasProvider(draftingCapability)) throw new NoAvailableSolver();
+      if (upstream && !canStartDraft(upstream.deadline)) throw new NoAvailableSolver();
       const nonce = ++nextNonce;
       const work: Work = request.capability === invoiceCapability ?
         { ...request, recipient: getAddress("0x" + keccak256(stringToHex("invoice-recipient:" + nonce)).slice(-40)) } : request;
       const specHash = workCommitment(work);
       const buyerReview = requiredReview(work);
-      const deadline = seconds() + minutes * 60;
-      const budget = BigInt(maxFee.replace(".", "")) * baseUnitsPerCent;
+      const totalDeadline = upstream?.deadline ?? seconds() + minutes * 60;
+      const deadline = followup ? totalDeadline - minutes * 30 : totalDeadline;
+      const cents = BigInt(maxFee.replace(".", ""));
+      const budget = (followup ? cents / 2n : cents) * baseUnitsPerCent;
+      const handoff = followup ? { brief: followup, maxFee: dollars(cents * baseUnitsPerCent - budget), deadline: totalDeadline,
+        reviewKey: !live ? randomBytes(32) : undefined } : undefined;
       const intent = {
         principal: chain.buyer.address, specHash,
         expectedValue: targetValue(work), maxFee: budget, deadline: BigInt(deadline),
@@ -483,43 +569,46 @@ export function createExchange(chain: Chain, bidWindowMs: number, restored?: Exc
       const typed = { domain: chain.domain, types: intentTypes, primaryType: "Intent", message: intent } as const;
       const id = hashTypedData(typed);
       const signature = await chain.buyer.signTypedData(typed);
+      const authorization = [intent, signature] as const;
       const openedAt = Date.now();
       const job: Job = {
-        id, work, specHash, reviewKey: buyerReview ? randomBytes(32) : undefined,
+        id, work, specHash, handoff, parent: upstream?.parent,
+        reviewKey: buyerReview ? (upstream && jobs.get(upstream.parent)?.handoff?.reviewKey) ?? randomBytes(32) : undefined,
         status: "funding", selection, openedAt, deadline, startBlock: await liveChain?.publicClient.getBlockNumber() ?? 0n,
         budget, funding: "0x", acceptingBids: false, requestId, requestHash,
+        pendingOpen: live && step ? authorization : undefined,
         activities: [{ kind: "funding", time: openedAt }], bids: new Map(),
       };
       if (live) {
         jobs.set(id, job);
         try { checkpoint(); } catch (error) { jobs.delete(id); throw error; }
+        if (job.parent) handoffJobs.set(job.parent, job);
       }
       try {
-        await chain.write(chain.buyer, chain.token, chain.tokenAbi, "approve", [chain.escrow, budget]);
-        const receipt = await chain.write(chain.coordinator, chain.escrow, escrowAbi, "open", [intent, signature]);
-        job.funding = receipt.transactionHash;
-        job.startBlock = receipt.blockNumber;
+        await fundJob(job, authorization);
       } catch (error) {
         if (!live) throw error;
-        if (error instanceof RevertedTransaction) update(job, "funding_failed");
-        else scheduleRecovery(job);
+        if (error instanceof RevertedTransaction) {
+          job.pendingOpen = undefined;
+          update(job, "funding_failed");
+        } else scheduleRecovery(job);
         return { id };
       }
-      jobs.set(id, job);
-      update(job, "matching");
-      scheduleExpiry(job);
-      runInBackground(job, prepareAuction(job));
-      return { id, reviewKey: !live ? job.reviewKey?.toString("hex") : undefined };
+      return { id, reviewKey: !live ? (job.handoff?.reviewKey ?? job.reviewKey)?.toString("hex") : undefined };
     });
-    acceptanceQueue = accepted.then(() => {}, () => {});
-    return accepted;
   }
 
   function get(id: Hex) {
     const job = jobs.get(id);
     if (!job) return;
+    const draft = handoffJobs.get(id);
+    const handoff = job.handoff && {
+      maxFee: job.handoff.maxFee, deadline: job.handoff.deadline, id: draft?.id, provider: draft?.winner?.name,
+      status: draft?.status ?? (["refunded", "no_match", "funding_failed"].includes(job.status) ? "skipped" :
+        job.status === "paid" && !canStartDraft(job.handoff.deadline) ? "expired" : "waiting"),
+    };
     return {
-      id, status: job.status, capability: job.work.capability, specHash: job.specHash,
+      id, status: job.status, capability: job.work.capability, specHash: job.specHash, handoff, parent: job.parent,
       selection: job.selection, weights: weights[job.selection],
       invoice: job.work.capability === invoiceCapability ? invoice : undefined, maxFee: dollars(job.budget), deadline: job.deadline,
       activities: job.activities, openedAt: job.openedAt, responses: job.bids.size,
@@ -551,7 +640,9 @@ export function createExchange(chain: Chain, bidWindowMs: number, restored?: Exc
   return {
     create, get, refund, review, reviewContext, register, feed, bid, result, snapshot,
     list() {
-      return Array.from(jobs.values(), ({ id, work, status, openedAt }) => ({ id, capability: work.capability, status, openedAt }));
+      return Array.from(jobs.values(), ({ id, work, status, openedAt, parent, handoff }) => ({
+        id, capability: work.capability, status, openedAt, step: parent ? "draft" : handoff ? "extract" : undefined,
+      }));
     },
     agents() {
       const now = seconds();
@@ -575,6 +666,7 @@ export function createExchange(chain: Chain, bidWindowMs: number, restored?: Exc
     },
     resume() {
       for (const job of restored?.jobs ?? []) {
+        scheduleHandoff(job);
         if (job.settlement) continue;
         if (liveChain) {
           job.acceptingBids = false;
@@ -593,6 +685,7 @@ export function createExchange(chain: Chain, bidWindowMs: number, restored?: Exc
       for (const job of jobs.values()) {
         clearTimeout(job.expiryTimer);
         clearTimeout(job.auctionTimer);
+        clearTimeout(job.handoffTimer);
       }
       await acceptanceQueue;
       await Promise.all(background);

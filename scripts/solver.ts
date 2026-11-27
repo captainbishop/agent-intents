@@ -11,7 +11,7 @@ import type { Address, Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { bidTypes, feedTypes, identifyPayment, leaseTypes, matchesOpenedReceipt, seconds, submitAbi, submittedEvent, transferEvent } from "../src/solver-protocol.ts";
 import type { SolverResult } from "../src/solver-protocol.ts";
-import { acceptsArtifact, artifactSchema, capabilitySchema, identifyArtifact, invoiceCapability, requiredReview, solveArtifact, workCommitment } from "../src/work.ts";
+import { acceptsArtifact, artifactSchema, capabilitySchema, extractCapability, identifyArtifact, invoiceCapability, requiredReview, solveArtifact, workCommitment } from "../src/work.ts";
 import type { Work } from "../src/work.ts";
 import { commissionWorkSchema, reportSchema } from "../src/catalog.ts";
 import { A2aDispatchStopped, createA2aProvider } from "../src/a2a.ts";
@@ -214,7 +214,7 @@ async function requestDeliverable(job: QueueItem, work: Work) {
 
 async function quote(job: QueueItem) {
   if (bids.has(job.id) || quotedFee > BigInt(job.maxFee) || seconds() + etaSeconds + 1 >= job.deadline) return;
-  if (!hasExecutor && (!job.work || (job.work.capability !== invoiceCapability && !deliverable(job.work)))) return;
+  if (!hasExecutor && (job.work ? job.work.capability !== invoiceCapability && !deliverable(job.work) : job.capability !== extractCapability)) return;
   if (!await verifiedWork(job)) return;
   await swarm?.refresh();
   const offer = { intentId: job.id, solver, fee: quotedFee, etaSeconds, validUntil: BigInt(job.deadline) };

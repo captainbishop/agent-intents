@@ -20,10 +20,12 @@ import { openSession } from "./session.ts";
 import { interpretIntent, routeRequestSchema } from "./routing.ts";
 import { connectLiveChain, loadLiveConfiguration } from "./live-chain.ts";
 import { openLiveState } from "./live-state.ts";
+import { handoffSchema } from "./handoff.ts";
 
 const requestSchema = z.object({
   scenario: scenarioSchema.optional(),
   work: workRequestSchema.optional(),
+  handoff: handoffSchema.optional(),
   maxFee: z.string().regex(/^(?:0|[1-9][0-9]?)\.[0-9]{2}$/).refine((value) => value !== "0.00"),
   minutes: z.number().int().min(1).max(120),
   selection: z.enum(selectionModes).default("balanced"),
@@ -173,7 +175,7 @@ export async function startApplication({ port = 4176, bidWindowMs, xlayerFork = 
             "Check the task inputs and include a checklist when buyer review is required." :
             "Choose a supported task, enter a budget from $0.01 to $99.99, and allow 1–120 minutes." });
         }
-        const { scenario, work: requested, maxFee, minutes, selection, requestId } = input.data;
+        const { scenario, work: requested, handoff, maxFee, minutes, selection, requestId } = input.data;
         const work = requested ?? (scenario ? { capability: invoiceCapability, scenario } as const : undefined);
         if (!work || (scenario && requested)) return json(response, 400, { error: "Provide one task specification." });
         if (live && (!requestId || work.capability === invoiceCapability)) {
@@ -182,7 +184,10 @@ export async function startApplication({ port = 4176, bidWindowMs, xlayerFork = 
         if (!validWork(work)) {
           return json(response, 400, { error: "Use exactly one nonempty Project, Release, and Owner line." });
         }
-        return json(response, 202, await exchange.create(work, maxFee, minutes, selection, requestId));
+        if (handoff && (work.capability !== extractCapability || maxFee === "0.01" || !requestId)) {
+          return json(response, 400, { error: "A two-step request needs release details, a request ID and a total fee of at least 0.02." });
+        }
+        return json(response, 202, await exchange.create(work, maxFee, minutes, selection, requestId, handoff && { handoff }));
       }
       const match = /^\/api\/intents\/(0x[\da-f]{64})(?:\/(refund|review|bids|results))?$/.exec(path);
       if (match) {

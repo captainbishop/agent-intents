@@ -2,6 +2,7 @@ import { z } from "zod";
 import { catalog, categoryList, defaultChecklist } from "./catalog.ts";
 import type { Category, TemplateId } from "./catalog.ts";
 import { expressionCapability, extractCapability, invoice, invoiceCapability, validWork, workRequestSchema } from "./work.ts";
+import { draftingCapability, handoffSchema, handoffTitle } from "./handoff.ts";
 
 export const routeRequestSchema = z.object({
   outcome: z.string().trim().min(1).max(5500).refine((text) => text.isWellFormed()),
@@ -114,6 +115,33 @@ export function interpretIntent({ outcome, details }: z.output<typeof routeReque
   const [firstLine, ...bodyLines] = outcome.split(/\r?\n/);
   const goal = firstLine.trim().replace(/^(?:(?:please|can you|could you)\s+)+/i, "").replace(/[.!?]+$/, "");
   const body = bodyLines.join("\n").trim();
+  const handoffRequest = /^(?:extract|pull) (?:the )?project,\s*release(?: version)?,?\s*and\s+(?:the )?owner(?: fields)?(?: from (?:the|this|these) (?:text|document|(?:release )?notes?))?,?\s+(?:and then|then|and) (?:draft|write) (?:a|an|the) (customer|team|stakeholder) update(?: (?:from|using) (?:those|the|these) (?:fields|details))?$/i.exec(goal) ??
+    /^turn (?:the|this|these) release (?:notes?|document) into (?:a|an|the) (customer|team|stakeholder) update$/i.exec(goal) ??
+    /^(?:write|draft) (?:a|an|the) (customer|team|stakeholder) update (?:based on|using|from) (?:the|this|these) release (?:notes?|document)(?: below)?$/i.exec(goal);
+  if (handoffRequest) {
+    if (!availability[extractCapability] || !availability[draftingCapability]) return { status: "unavailable", title: handoffTitle } as const;
+    const audiences: Record<string, string> = { customer: "Customers", team: "Team members", stakeholder: "Stakeholders" };
+    const fields = [
+      { ...field("document", "Release notes", "Include one Project, Release and Owner line.", true), value: details.document?.trim() ?? body },
+      { ...field("audience", "Who should read the update?"), value: details.audience?.trim() ?? audiences[handoffRequest[1].toLowerCase()] },
+    ];
+    const work = workRequestSchema.safeParse({ capability: extractCapability, document: fields[0].value });
+    const handoff = handoffSchema.safeParse({ audience: fields[1].value, checklist: [
+      "Use the verified project, release and owner details.", "Write an update the intended audience can use.",
+    ] });
+    if (!work.success || !validWork(work.data) || !handoff.success) {
+      return { status: "clarify", title: handoffTitle, fields,
+        message: "Enter the release notes and check who should receive the draft." } as const;
+    }
+    return {
+      status: "ready", title: handoffTitle, work: work.data, handoff: handoff.data, fields, inputs: fields,
+      extractors: availability[extractCapability], writers: availability[draftingCapability],
+      rule: "Verified fields go to the selected writer. You review the draft before its fee is paid.",
+    } as const;
+  }
+  if (/\bupdate\b/i.test(goal) && /\brelease (?:notes?|document)\b/i.test(goal)) {
+    return { status: "unresolved", message: "Try ‘Turn these release notes into a customer update.’ You can set the audience before delegating." } as const;
+  }
   const samplePayment = testFixtures && !body && /^(?:check|reconcile|verify) the (?:(full|short|exact) )?sample payment$/i.exec(goal);
   const extract = /^(?:extract|pull) (?:the )?project,\s*release,?\s*and\s+(?:the )?owner(?: fields)?(?: from (?:the|this) (?:text|document))?(?: (?:into|as) JSON)?$/i.test(goal);
   const formula = /^(?:implement|write|build|create) (?:an?|the) (?:tested )?(?:formula|expression)(?: ((?:that|to) .{1,200}))?$/i.exec(goal);

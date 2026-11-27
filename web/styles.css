@@ -202,6 +202,9 @@ fieldset { border: 0; padding: 0; margin: 0; min-inline-size: 0; }
 .delivery dd { font: 400 15px/1.55 Geist, system-ui, sans-serif; }
 .delivery dl div { align-items: baseline; }
 .delivery dt { font-size: 13px; }
+#handoff-panel { margin-block: 20px; padding: 15px 16px; border: 1px solid var(--line); border-radius: 10px; }
+#handoff-panel p { margin: 6px 0; }
+#handoff-panel button { margin-top: 8px; }
 .activity-card .card-heading { margin-bottom: 20px; }
 .dispatch {
   display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0;

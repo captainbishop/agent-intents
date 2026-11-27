@@ -151,11 +151,13 @@ function knownJobs() {
   }).sort((a, b) => b.openedAt - a.openedAt);
 }
 
-function rememberJob({ id, capability, openedAt, status }) {
+function rememberJob({ id, capability, openedAt, status, handoff, parent, step }) {
   const key = historyPrefix() + id;
-  const saved = JSON.stringify({ capability, openedAt, status });
+  const saved = JSON.stringify({ capability, openedAt, status, step: step ?? (handoff ? "extract" : parent ? "draft" : undefined) });
   if (jobStorage.getItem(key) !== saved) jobStorage.setItem(key, saved);
-  if (!activeStatuses.includes(status)) jobStorage.removeItem(reviewKeyName(id));
+  if (!activeStatuses.includes(status) && handoff?.status !== "waiting" && !activeStatuses.includes(handoff?.status)) {
+    jobStorage.removeItem(reviewKeyName(id));
+  }
 }
 
 function renderHistory() {
@@ -178,7 +180,8 @@ function renderHistory() {
     button.dataset.job = job.id;
     if (job.id === currentJob) button.setAttribute("aria-current", "true");
     const label = document.createElement("span");
-    label.textContent = definitions.get(job.capability).title;
+    label.textContent = job.step === "extract" ? "Release update · Extract details" : job.step === "draft" ?
+      "Release update · Draft" : definitions.get(job.capability).title;
     const time = document.createElement("time");
     const opened = new Date(job.openedAt);
     time.dateTime = opened.toISOString();
@@ -257,6 +260,7 @@ function openJob(id, moveFocus = false) {
   $("review-panel").hidden = true;
   $("outcome").hidden = true;
   $("delivery").hidden = true;
+  $("handoff-panel").hidden = true;
   $("dispatch").hidden = true;
   $("receipt-actions").hidden = true;
   $("receipt-actions").querySelector("details").open = false;
@@ -381,7 +385,7 @@ async function prepareRequest(button, errorId, sample) {
       form.reset();
       priority.open = false;
     }
-    proposal = { ...route, sample: Boolean(sample), requestId: live ? crypto.randomUUID() : undefined };
+    proposal = { ...route, sample: Boolean(sample), requestId: live || route.handoff ? crypto.randomUUID() : undefined };
     $("confirmation-back").textContent = sample ? "← Back to your request" : "← Edit request";
     $("plan-title").textContent = route.title;
     $("plan-request").textContent = route.work.capability.startsWith("commission.") ? outcome : outcome.split(/\r?\n/, 1)[0];
@@ -389,9 +393,15 @@ async function prepareRequest(button, errorId, sample) {
     $("plan-inputs").innerHTML = route.inputs.map((input) => value(input.label, input.value)).join("");
     $("edit-details").hidden = Boolean(sample) || !route.fields.length;
     $("acceptance-rule").textContent = route.rule;
-    $("availability").textContent = route.agents === 1 ? "1 connected agent supports this task." :
+    $("availability").textContent = route.handoff ?
+      `${route.extractors} available for extraction · ${route.writers} available for drafting` :
+      route.agents === 1 ? "1 connected agent supports this task." :
       route.agents + " connected agents support this task.";
-    const checklist = route.work.checklist;
+    $("funding-note").textContent = route.handoff ?
+      "Half the fee cap and time are set aside for extraction. The draft fee locks after verification. The writer receives the three verified fields, audience and checklist." :
+      "Delegating locks the maximum fee from the operator wallet. Only the selected agent receives the task inputs.";
+    submit.firstChild.textContent = route.handoff ? "Delegate both steps " : "Delegate task ";
+    const checklist = route.handoff?.checklist ?? route.work.checklist;
     $("criteria-input").hidden = !checklist;
     $("criteria").required = Boolean(checklist);
     if (checklist && !$("criteria").value) $("criteria").value = checklist.join("\n");
@@ -483,10 +493,11 @@ function render(job) {
   if (state.textContent !== label) $("announcement").textContent = label;
   state.textContent = label;
   state.className = "state " + tone;
-  $("activity-title").textContent = definitions.get(job.capability)?.title ?? "Delegated task";
+  $("activity-title").textContent = job.parent ? "Draft the release update" : definitions.get(job.capability)?.title ?? "Delegated task";
   $("activity-kind").textContent = job.status === "awarded" && job.winner ?
     job.winner.name + " is working on your task." : progressCopy[job.status] ?? "";
   renderProgress(job);
+  renderHandoff(job);
 
   const replies = job.responses === 1 ? "1 bid received" : job.responses + " bids received";
   const bids = job.bids.length ? '<div class="bid-list">' + job.bids.map((bid) => {
@@ -602,6 +613,23 @@ function render(job) {
   }
 }
 
+function renderHandoff(job) {
+  const { handoff, parent } = job;
+  $("handoff-panel").hidden = !handoff && !parent;
+  if (!handoff && !parent) return;
+  $("handoff-title").textContent = parent ? "Release update · Step 2 of 2" : "Release update · Step 1 of 2";
+  const status = $("handoff-status");
+  status.textContent = handoff ? ({
+    waiting: job.status === "paid" ? "Opening the draft step…" : "Drafting starts after the fields are verified.",
+    skipped: "The draft step did not open. Its fee was never locked.",
+    expired: "There is too little time to open the draft step. Its fee was never locked.",
+  }[handoff.status] ?? ("Draft: " + phases[handoff.status][0] + (handoff.provider ? " · " + handoff.provider : ""))) : "Based on the verified release details.";
+  const link = $("handoff-link");
+  link.hidden = !parent && !handoff?.id;
+  link.dataset.job = parent ?? handoff?.id ?? "";
+  link.textContent = parent ? "View extraction" : "View draft step";
+}
+
 async function poll(id, version) {
   if (version !== viewVersion) return;
   clearTimeout(pollTimer);
@@ -609,7 +637,8 @@ async function poll(id, version) {
     const job = await api("/api/intents/" + id);
     if (version !== viewVersion) return;
     if (job.buyerReview && !job.settlement && reviewContext?.id !== id) {
-      const key = savedReviewKey(id);
+      const key = savedReviewKey(id) ?? (job.parent && savedReviewKey(job.parent));
+      if (key && job.parent) jobStorage.setItem(reviewKeyName(id), key);
       if (live || key) {
         const signed = await api("/api/intents/" + id + "/review", key ? { headers: { "X-Review-Key": key } } : undefined)
           .catch(() => undefined);
@@ -625,8 +654,10 @@ async function poll(id, version) {
       setError(undefined, "activity-error");
     }
     render(job);
-    if (activeStatuses.includes(job.status)) {
-      pollTimer = setTimeout(() => void poll(id, version), ["interrupted", "awaiting_review"].includes(job.status) ? 1500 : 300);
+    if (activeStatuses.includes(job.status) || activeStatuses.includes(job.handoff?.status) || job.handoff?.status === "waiting" ||
+      (job.handoff?.status === "expired" && Date.now() < job.handoff.deadline * 1000)) {
+      const delay = !activeStatuses.includes(job.status) || ["interrupted", "awaiting_review"].includes(job.status) ? 1500 : 300;
+      pollTimer = setTimeout(() => void poll(id, version), delay);
     }
   } catch (error) {
     if (version !== viewVersion) return;
@@ -650,14 +681,16 @@ form.addEventListener("submit", async (event) => {
   if (posting || fields.disabled || !proposal) return;
   const terms = new FormData(form);
   let work = proposal.work;
-  if (work.checklist) {
+  let handoff = proposal.handoff;
+  if (work.checklist || handoff) {
     const checklist = String(terms.get("criteria")).split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
     if (!checklist.length || checklist.length > 8 || checklist.some((line) => line.length > 80)) {
       setError("Add 1–8 acceptance criteria, up to 80 characters per line.");
       $("criteria").focus();
       return;
     }
-    work = { ...work, checklist };
+    if (handoff) handoff = { ...handoff, checklist };
+    else work = { ...work, checklist };
   }
   const rawFee = String(terms.get("maxFee")).trim();
   if (!/^\d{1,2}(?:\.\d{1,2})?$/.test(rawFee) || Number(rawFee) === 0) {
@@ -667,12 +700,17 @@ form.addEventListener("submit", async (event) => {
   }
   const [whole, cents = ""] = rawFee.split(".");
   const maxFee = Number(whole).toString() + "." + cents.padEnd(2, "0");
+  if (handoff && maxFee === "0.01") {
+    setError("Enter at least 0.02 " + tokenSymbol + " for both steps.");
+    $("max-fee").focus();
+    return;
+  }
   posting = true;
   setFormBusy(true, "Funding escrow… ");
   setError();
   try {
     const { id, reviewKey } = await api("/api/intents", post({
-      work, maxFee, minutes: Number(terms.get("minutes")), selection: terms.get("selection"), requestId: proposal.requestId,
+      work, handoff, maxFee, minutes: Number(terms.get("minutes")), selection: terms.get("selection"), requestId: proposal.requestId,
     }));
     if (reviewKey) jobStorage.setItem(reviewKeyName(id), reviewKey);
     rememberJob({ id, capability: work.capability, openedAt: Date.now(), status: live ? "funding" : "matching" });
@@ -682,7 +720,7 @@ form.addEventListener("submit", async (event) => {
   } catch (error) {
     setError(error.message);
   } finally {
-    setFormBusy(false, "Delegate task ");
+    setFormBusy(false, proposal?.handoff ? "Delegate both steps " : "Delegate task ");
     posting = false;
   }
 });

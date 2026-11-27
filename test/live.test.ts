@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { randomUUID } from "node:crypto";
 import { setTimeout as wait } from "node:timers/promises";
 import type { Address } from "viem";
-import { startChain } from "../src/chain.ts";
+import { escrowAbi, startChain } from "../src/chain.ts";
 import { createExchange, DuplicateRequest, NoAvailableSolver } from "../src/exchange.ts";
 import type { ExchangeSnapshot } from "../src/exchange.ts";
 import { loadLiveConfiguration } from "../src/live-chain.ts";
@@ -18,6 +18,69 @@ import type { Capability } from "../src/work.ts";
 
 test("live startup requires an explicit deployment instead of falling back to fixtures", async () => {
   await assert.rejects(loadLiveConfiguration({}), /Live workspace configuration.*XLAYER_ESCROW/);
+});
+
+test("restart can fund the same approved handoff after an interrupted opening", async () => {
+  const ledger = await startChain();
+  const [extractor, writer] = ledger.solvers;
+  const capabilities = [extractCapability, "commission.communication"] as const;
+  const allowlist: Record<Address, Capability[]> = { [extractor.address]: [capabilities[0]], [writer.address]: [capabilities[1]] };
+  let interruptFirstOpen = true;
+  const chain = {
+    ...ledger,
+    write(...args: Parameters<typeof ledger.write>) {
+      if (args[3] === "open" && interruptFirstOpen) {
+        interruptFirstOpen = false;
+        return Promise.reject(new Error("Connection lost before the transaction was sent"));
+      }
+      return ledger.write(...args);
+    },
+    async jobEvents(id: `0x${string}`, fromBlock: bigint) {
+      const query = { address: ledger.escrow, abi: escrowAbi, args: { id }, fromBlock, strict: true } as const;
+      const events = await Promise.all((["IntentOpened", "SolverAwarded", "JobClosed"] as const).map(async (eventName) =>
+        (await ledger.publicClient.getContractEvents({ ...query, eventName }))[0]));
+      return { events, finalizedTime: Number((await ledger.publicClient.getBlock()).timestamp) };
+    },
+  };
+  let checkpoint: ExchangeSnapshot | undefined;
+  const settings = { allowlist, save(value: ExchangeSnapshot) { checkpoint = structuredClone(value); } };
+  const initial = createExchange(chain, 10000, undefined, settings);
+  let restored: typeof initial | undefined;
+  async function register(exchange: typeof initial) {
+    for (const [capability, signer] of [[capabilities[0], extractor], [capabilities[1], writer]] as const) {
+      const lease = { solver: signer.address, capability, name: capability, validUntil: seconds() + 45 };
+      const signature = await signer.signTypedData({ domain: chain.domain, types: leaseTypes, primaryType: "SolverLease",
+        message: { ...lease, validUntil: BigInt(lease.validUntil) } });
+      assert.equal(await exchange.register({ ...lease, signature }), true);
+    }
+  }
+  try {
+    await register(initial);
+    const work = { capability: extractCapability, document: "Project: Haven\nRelease: 9.1\nOwner: Folake" } as const;
+    const step = { handoff: { audience: "Customers", checklist: ["Use the verified release details."] } };
+    const requestId = randomUUID();
+    const queued = await initial.create(work, "5.01", 3, "balanced", requestId, step);
+    assert.equal(initial.get(queued.id)?.funding, "0x");
+    await initial.stop();
+    assert.ok(checkpoint);
+    restored = createExchange(chain, 10000, checkpoint, settings);
+    await register(restored);
+    restored.resume();
+    for (let attempt = 0; restored.get(queued.id)?.status !== "matching"; attempt++) {
+      assert.ok(attempt < 70, "The saved request did not open after restart.");
+      await wait(100);
+    }
+    assert.equal(restored.get(queued.id)?.maxFee, "2.50");
+    assert.equal(restored.get(queued.id)?.handoff?.maxFee, "2.51");
+    assert.equal((await restored.create(work, "5.01", 3, "balanced", requestId, step)).id, queued.id);
+    const opened = await ledger.publicClient.getContractEvents({ address: ledger.escrow, abi: escrowAbi,
+      eventName: "IntentOpened", args: { id: queued.id }, fromBlock: 0n, strict: true });
+    assert.equal(opened.length, 1);
+  } finally {
+    await initial.stop();
+    await restored?.stop();
+    ledger.stop();
+  }
 });
 
 test("a winning provider can recover its work after restart before its availability lease is renewed", async () => {

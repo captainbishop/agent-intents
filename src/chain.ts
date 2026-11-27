@@ -17,6 +17,7 @@ export const tokenAbi = parseAbi([
   "function approve(address spender, uint256 amount) returns (bool)",
   "function transfer(address to, uint256 amount) returns (bool)",
   "function balanceOf(address owner) view returns (uint256)",
+  "function allowance(address owner, address spender) view returns (uint256)",
   "event Transfer(address indexed from, address indexed to, uint256 value)",
 ]);
 
@@ -24,6 +25,7 @@ export const escrowAbi = parseAbi([
   "struct Intent { address principal; bytes32 specHash; uint32 expectedValue; uint256 maxFee; uint64 deadline; uint8 selectionMode; bool buyerReview; uint256 nonce; bytes32 policyHash; }",
   "struct Bid { bytes32 intentId; address solver; uint256 fee; uint32 etaSeconds; uint64 validUntil; }",
   "function open(Intent intent, bytes signature) returns (bytes32)",
+  "function usedNonces(address principal, uint256 nonce) view returns (bool)",
   "function award(Bid bid, bytes signature)",
   "function submit(bytes32 id, bytes32 resultId)",
   "function settle(bytes32 id, uint32 actualValue, bytes signature)",

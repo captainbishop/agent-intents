@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { test } from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
@@ -9,6 +10,91 @@ import { createPublicClient, createWalletClient, defineChain, http } from "viem"
 import { startTestApplication } from "../src/server.ts";
 import { bidTypes, leaseTypes, seconds, submitAbi } from "../src/solver-protocol.ts";
 import { extractCapability, identifyArtifact } from "../src/work.ts";
+
+test("an approved request hands only verified fields from the winning extractor to the drafting provider", async () => {
+  const app = await startTestApplication({ port: 0, bidWindowMs: 950, autoSolvers: false });
+  const calls: { id: string; work: { capability: string; document?: string; source?: string } }[] = [];
+  const facts = { project: "Beacon", release: "5.1", owner: "Operations" };
+  const draft = { kind: "report", rows: [{ label: "Customer update", value: "Beacon 5.1 is ready. Operations owns the release." }] };
+  const executor = createServer(async (request, response) => {
+    let body = "";
+    for await (const chunk of request) body += chunk;
+    const task = JSON.parse(body);
+    calls.push(task);
+    response.writeHead(200, { "Content-Type": "application/json" });
+    response.end(JSON.stringify(request.url === "/extract" ? { kind: "fields", fields: facts } : draft));
+  });
+  await new Promise<void>((resolve) => executor.listen(0, "127.0.0.1", resolve));
+  const addr = executor.address();
+  assert.ok(addr && typeof addr !== "string");
+  const workers = [
+    ["Document provider", "1.75", extractCapability, "extract"],
+    ["Writing provider", "2.25", "commission.communication", "draft"],
+    ["Second writing provider", "2.40", "commission.communication", "draft"],
+  ].map(([name, fee, capability, route]) => spawn(process.execPath, [
+    fileURLToPath(new URL("../scripts/solver.ts", import.meta.url)), app.url, name, fee, "10", "logs", capability,
+    "--integration-executor",
+  ], { windowsHide: true, stdio: "ignore", env: {
+    ...process.env, SOLVER_PRIVATE_KEY: "", SOLVER_JOB_FILE: "", SOLVER_EXECUTOR_TOKEN: "",
+    SOLVER_EXECUTOR_URL: "http://127.0.0.1:" + addr.port + "/" + route,
+  } }));
+  const get = (path: string) => fetch(app.url + path).then((response) => response.json());
+  const post = (path: string, value: unknown) => fetch(app.url + path, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(value),
+  });
+  async function until<T>(read: () => Promise<T>, done: (state: T) => boolean) {
+    for (let attempt = 0; attempt < 150; attempt++) {
+      assert.ok(workers.every((worker) => worker.exitCode === null), "A provider stopped early.");
+      const state = await read();
+      if (done(state)) return state;
+      await wait(100);
+    }
+    assert.fail("The request did not reach the expected state.");
+  }
+  try {
+    await until(() => get("/api/catalog"), (catalog) => catalog.eligible === 3);
+    const outcome = "Turn these release notes into a customer update.";
+    const document = "Project: Beacon\nRelease: 5.1\nOwner: Operations\nInternal note: Do not send this line to the writer.";
+    const route = await (await post("/api/route", { outcome, details: { document } })).json();
+    assert.equal(route.status, "ready");
+    assert.equal(route.handoff.audience, "Customers");
+    const terms = { work: route.work, handoff: route.handoff, maxFee: "5.00", minutes: 3, requestId: randomUUID() };
+    const submitted = await post("/api/intents", terms);
+    assert.equal(submitted.status, 202);
+    const queued = await submitted.json();
+    const parentPath = "/api/intents/" + queued.id;
+    const extraction = await until(() => get(parentPath), (job) => Boolean(job.handoff?.id));
+    assert.equal(extraction.policyEvaluated, true);
+    assert.equal(extraction.status, "paid");
+    assert.equal(extraction.maxFee, "2.50");
+    const draftPath = "/api/intents/" + extraction.handoff.id;
+    const deliverable = await until(() => get(draftPath), (job) => job.status === "awaiting_review");
+    assert.equal(deliverable.parent, queued.id);
+    assert.equal(deliverable.maxFee, "2.50");
+    assert.notEqual(extraction.winner.solver, deliverable.winner.solver);
+    assert.equal(deliverable.bids.length, 2);
+    assert.equal(deliverable.winner.name, "Writing provider");
+    assert.deepEqual(deliverable.evidence.artifact, draft);
+    assert.deepEqual(calls.map(({ work }) => work.capability), [extractCapability, "commission.communication"]);
+    assert.deepEqual(JSON.parse(calls[1].work.source!).facts, facts);
+    assert.ok(!JSON.stringify(calls[1]).includes("Internal note"));
+    assert.equal((await post(draftPath + "/review", { accept: true })).status, 403);
+    assert.equal((await post(draftPath + "/review", { accept: true, reviewKey: queued.reviewKey })).status, 200);
+    assert.deepEqual(await (await post("/api/intents", terms)).json(), queued);
+    assert.equal((await get(parentPath)).handoff.status, "paid");
+    assert.equal((await get(draftPath)).settlement.paid, "2.25");
+    const rejected = await (await post("/api/intents", { ...terms, requestId: randomUUID(),
+      work: { ...route.work, document: document.replace("Beacon", "Harbor") },
+    })).json();
+    const failed = await until(() => get("/api/intents/" + rejected.id), (job) => job.status === "refunded");
+    assert.equal(failed.handoff.status, "skipped");
+    assert.equal(calls.filter(({ work }) => work.capability === "commission.communication").length, 1);
+  } finally {
+    for (const worker of workers) worker.kill();
+    await app.close();
+    await new Promise<void>((resolve) => executor.close(() => resolve()));
+  }
+});
 
 test("a fresh solver joins using its own signature and only a live lease counts", async () => {
   const app = await startTestApplication({ port: 0, autoSolvers: false });
