@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { startTestApplication } from "../src/server.ts";
+import { startTestApplication } from "../web/app/server.ts";
 
 let app: Awaited<ReturnType<typeof startTestApplication>>;
 before(async () => { app = await startTestApplication({ port: 0, bidWindowMs: 850 }); });

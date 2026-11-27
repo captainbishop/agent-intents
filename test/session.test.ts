@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
-import { startTestApplication } from "../src/server.ts";
+import { startTestApplication } from "../web/app/server.ts";
 
 test("a reviewed job resumes on the same escrow after a saved restart", async () => {
   const sessionDir = await mkdtemp(join(tmpdir(), "agent-intents-session-"));

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as wait } from "node:timers/promises";
-import { startTestApplication } from "../src/server.ts";
+import { startTestApplication } from "../web/app/server.ts";
 
 let app: Awaited<ReturnType<typeof startTestApplication>>;
 const common = { maxFee: "5.00", minutes: 3 };

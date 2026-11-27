@@ -2,8 +2,8 @@ import { setTimeout as wait } from "node:timers/promises";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { BaseError, ContractFunctionRevertedError, getAddress, hashTypedData, isAddressEqual, keccak256, parseEventLogs, stringToHex, verifyTypedData } from "viem";
 import type { Address, ContractFunctionArgs, Hex, LocalAccount, PublicClient, TransactionReceipt } from "viem";
-import { RevertedTransaction, escrowAbi, evidenceTypes, intentTypes } from "./chain.ts";
-import type { startChain } from "./chain.ts";
+import { RevertedTransaction, escrowAbi, evidenceTypes, intentTypes } from "./contracts.ts";
+import type { startChain } from "../../test/fixtures/chain.ts";
 import type { connectLiveChain } from "./live-chain.ts";
 import { bidTypes, feedTypes, identifyPayment, leaseTypes, matchesOpenedReceipt, seconds, transferEvent } from "./solver-protocol.ts";
 import type { SolverLease, SolverOffer, SolverResult } from "./solver-protocol.ts";
@@ -16,7 +16,7 @@ import type { CommunicationHandoff } from "./handoff.ts";
 const baseUnitsPerCent = 10000n;
 const dollars = (amount: bigint) => (amount / 1000000n).toString() + "." + (amount % 1000000n / baseUnitsPerCent).toString().padStart(2, "0");
 
-type Chain = Awaited<ReturnType<typeof startChain>> | Awaited<ReturnType<typeof connectLiveChain>>;
+export type Chain = Awaited<ReturnType<typeof startChain>> | Awaited<ReturnType<typeof connectLiveChain>>;
 type JobStatus = "funding" | "funding_failed" | "matching" | "awarded" | "verifying" | "awaiting_review" | "paid" | "refunded" | "no_match" | "interrupted";
 type Activity = { kind: JobStatus; time: number };
 type Offer = {

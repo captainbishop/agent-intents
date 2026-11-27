@@ -7,9 +7,9 @@ import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { createPublicClient, createWalletClient, defineChain, http } from "viem";
-import { startTestApplication } from "../src/server.ts";
-import { bidTypes, leaseTypes, seconds, submitAbi } from "../src/solver-protocol.ts";
-import { extractCapability, identifyArtifact } from "../src/work.ts";
+import { startTestApplication } from "../web/app/server.ts";
+import { bidTypes, leaseTypes, seconds, submitAbi } from "../web/lib/solver-protocol.ts";
+import { extractCapability, identifyArtifact } from "../web/lib/work.ts";
 
 test("an approved request hands only verified fields from the winning extractor to the drafting provider", async () => {
   const app = await startTestApplication({ port: 0, bidWindowMs: 950, autoSolvers: false });

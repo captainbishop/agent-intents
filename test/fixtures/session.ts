@@ -5,7 +5,7 @@ import { deserialize, serialize } from "node:v8";
 import { keccak256, stringToHex } from "viem";
 import type { Hex } from "viem";
 import type { ChainSnapshot } from "./chain.ts";
-import type { ExchangeSnapshot } from "./exchange.ts";
+import type { ExchangeSnapshot } from "../../web/lib/exchange.ts";
 
 type Snapshot = {
   version: 1; seed: string; chain: ChainSnapshot; exchange: ExchangeSnapshot;

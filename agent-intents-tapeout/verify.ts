@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createPublicClient, http, isAddress, keccak256, parseAbi } from "viem";
-import { buildAcceptancePolicy, evaluateLocalNetlist, policyInput } from "../src/policy.ts";
+import { buildAcceptancePolicy, evaluateLocalNetlist, policyInput } from "./policy.ts";
 
 const policy = buildAcceptancePolicy();
 if (process.argv.includes("--emit")) {

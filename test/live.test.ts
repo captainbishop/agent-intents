@@ -6,15 +6,16 @@ import { test } from "node:test";
 import { randomUUID } from "node:crypto";
 import { setTimeout as wait } from "node:timers/promises";
 import type { Address } from "viem";
-import { escrowAbi, startChain } from "../src/chain.ts";
-import { createExchange, DuplicateRequest, NoAvailableSolver } from "../src/exchange.ts";
-import type { ExchangeSnapshot } from "../src/exchange.ts";
-import { loadLiveConfiguration } from "../src/live-chain.ts";
-import { openLiveState } from "../src/live-state.ts";
-import { bidTypes, feedTypes, leaseTypes, seconds } from "../src/solver-protocol.ts";
-import type { SolverOffer } from "../src/solver-protocol.ts";
-import { expressionCapability, extractCapability } from "../src/work.ts";
-import type { Capability } from "../src/work.ts";
+import { escrowAbi } from "../web/lib/contracts.ts";
+import { startChain } from "./fixtures/chain.ts";
+import { createExchange, DuplicateRequest, NoAvailableSolver } from "../web/lib/exchange.ts";
+import type { ExchangeSnapshot } from "../web/lib/exchange.ts";
+import { loadLiveConfiguration } from "../web/lib/live-chain.ts";
+import { openLiveState } from "../web/lib/live-state.ts";
+import { bidTypes, feedTypes, leaseTypes, seconds } from "../web/lib/solver-protocol.ts";
+import type { SolverOffer } from "../web/lib/solver-protocol.ts";
+import { expressionCapability, extractCapability } from "../web/lib/work.ts";
+import type { Capability } from "../web/lib/work.ts";
 
 test("live startup requires an explicit deployment instead of falling back to fixtures", async () => {
   await assert.rejects(loadLiveConfiguration({}), /Live workspace configuration.*XLAYER_ESCROW/);

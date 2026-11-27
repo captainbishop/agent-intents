@@ -4,10 +4,10 @@ import { encodeAbiParameters, createPublicClient, createWalletClient, defineChai
 import type { Abi, Address, Hex, LocalAccount } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { z } from "zod";
-import { RevertedTransaction, escrowAbi, tokenAbi } from "./chain.ts";
-import { buildAcceptancePolicy, policyInput } from "./policy.ts";
+import { RevertedTransaction, escrowAbi, tokenAbi } from "./contracts.ts";
+import { buildAcceptancePolicy, policyInput } from "../../agent-intents-tapeout/policy.ts";
 import { capabilitySchema, invoiceCapability } from "./work.ts";
-import { isRepositoryPath } from "./live-state.ts";
+import { isRepositoryPath } from "./repository.ts";
 import { logBlockRanges } from "./xlayer-rpc.ts";
 
 const address = z.string().refine((value) => isAddress(value) && !isAddressEqual(value, zeroAddress))

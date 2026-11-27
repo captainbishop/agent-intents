@@ -7,13 +7,14 @@
     "node": ">=22.18"
   },
   "scripts": {
-    "start": "node src/server.ts",
-    "dev": "node src/server.ts",
+    "start": "node web/app/server.ts",
+    "dev": "node web/app/server.ts",
+    "compile": "node scripts/compile.ts",
     "test": "node --test --test-concurrency=1 test/*.test.ts",
     "check": "tsc --noEmit",
-    "verify:tapeout": "node scripts/verify-tapeout.ts",
+    "verify:tapeout": "node agent-intents-tapeout/verify.ts",
     "discover:swarms": "node scripts/discover-swarms.ts",
-    "test:workspace": "node src/server.ts --integration-fixtures",
+    "test:workspace": "node web/app/server.ts --integration-fixtures",
     "test:xlayer": "node scripts/verify-xlayer-fork.ts",
     "solver": "node scripts/solver.ts"
   },

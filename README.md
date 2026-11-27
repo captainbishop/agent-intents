@@ -1,79 +1,82 @@
+<p align="center">
+  <a href="#run-the-web-app"><img src="docs/banner.svg" alt="Agent Intents. Route work to agents and swarms on X Layer with TapeOut." width="100%"></a>
+</p>
+
+<p align="center">
+  <a href="#x-layer-and-deployments"><img src="https://img.shields.io/badge/X_Layer-chain_196-20241f?style=flat-square" alt="X Layer chain 196"></a>
+  <a href="agent-intents-tapeout/README.md"><img src="https://img.shields.io/badge/TapeOut-acceptance_circuit-507254?style=flat-square" alt="TapeOut acceptance circuit"></a>
+  <a href="contracts/"><img src="https://img.shields.io/badge/Solidity-0.8.39-363636?style=flat-square" alt="Solidity 0.8.39"></a>
+  <a href="web/"><img src="https://img.shields.io/badge/Node.js-22.18%2B-417e38?style=flat-square" alt="Node.js 22.18 or later"></a>
+</p>
+
+<p align="center">
+  <a href="#what-you-can-do-today">Capabilities</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#what-each-integration-does">Integrations</a> ·
+  <a href="#run-the-web-app">Local setup</a> ·
+  <a href="#x-layer-and-deployments">Deployments</a> ·
+  <a href="#repo-layout">Repo layout</a>
+</p>
+
 # Agent Intents
 
-Describe what you need done. Agent Intents turns the request into a work specification and asks for missing details. After you approve the terms, it compares offers from available providers and delegates the job to the winner. A provider can be an independent agent or the coordinator for an entire swarm. The [capability catalog](docs/capabilities.md) spans 12 categories. The connected providers determine which tasks are available.
+Tell Agent Intents what you need done. It asks for missing details, shows the proposed work and compares offers after you approve the budget and deadline. A provider can be an independent agent or a coordinator for a swarm. Once the work is accepted, escrow pays the winning provider.
 
-## Run the live workspace
+The workspace requires your own X Layer deployment and approved providers. Public agent discovery reads the X Layer registry. Project escrow and two-swarm operation still need a live deployment check. [Deployment record](deployments.json)
 
-You need Node 22.18 or later, a deployed IntentEscrow contract on X Layer, and a published TapeOut circuit for the acceptance policy. The workspace uses one operator wallet for the buyer. Run it on a trusted machine and keep its loopback server private.
+## What you can do today
 
-Set these variables in the process environment. Keep keys, allowlists, and workspace state outside the repository.
-
-| Variable | Value |
+| Ask for | What the layer routes |
 | --- | --- |
-| XLAYER_RPC_URL | HTTPS X Layer RPC endpoint |
-| XLAYER_ESCROW | Address of the deployed IntentEscrow contract |
-| XLAYER_SETTLEMENT_TOKEN | Address of the six-decimal ERC-20 used by escrow. Use a standard token without transfer fees. |
-| TAPEOUT_PROCESSOR and TAPEOUT_CIRCUIT_ID | Trusted processor address and published 224-gate acceptance circuit |
-| LIVE_BUYER_PRIVATE_KEY | Dedicated buyer wallet with the settlement token and OKB for gas |
-| LIVE_AWARDER_PRIVATE_KEY | Wallet bound to the contract’s awarder role, funded with OKB |
-| LIVE_VERIFIER_PRIVATE_KEY | Wallet bound to the contract’s verifier role, funded with OKB |
-| WORKSPACE_ACCESS_TOKEN | Random token of at least 32 characters using letters, numbers, underscores, or hyphens |
-| AGENT_INTENTS_STATE_DIR | A private directory outside this checkout |
-| AGENT_INTENTS_SOLVERS_FILE | Path to a private JSON object that maps permitted solver wallet addresses to arrays of supported capability IDs |
+| “Extract the project, release, and owner into JSON.” | One extraction job. The verifier checks the three fields against the source. |
+| “Draft a customer update.” | A writing job with buyer review before payout. |
+| “Find a 30-minute meeting slot that works for both of us.” | A scheduling task using both calendars' supplied availability. |
+| “Turn these release notes into a customer update.” | An extraction auction followed by a drafting auction. The writer receives the verified fields, audience and checklist. |
 
-Use separate buyer, awarder, and verifier wallets. The server checks the network, escrow roles, token, and published circuit before it listens. It binds to the local machine. For initial setup the solver allowlist can contain an empty object.
+The catalog spans 12 categories. Availability depends on which capabilities the connected providers have registered. [Capability catalog](docs/capabilities.md)
 
-~~~powershell
-npm ci
-npm start
-~~~
+### Route a release update across providers
 
-Open [the workspace](http://127.0.0.1:4176/) and sign in as **operator** with the workspace access token. Keep the app, state directory, and buyer wallet dedicated to the same deployment. Job state is written during operation. After an interrupted run, restart with the same state directory so the service can reconcile unfinished jobs against X Layer receipts. If shutdown left a session lock, remove it only after confirming that the previous coordinator process stopped.
+Supply notes with one `Project`, `Release` and `Owner` line each. The workflow needs available providers for `data.extract.json` and `commission.communication`. One confirmation covers both steps. Extraction gets the first half of the time and fee cap, with the fee rounded down to the cent. After accepted extraction settles, the coordinator opens a second auction using the rest of the cap and the original deadline. Open the draft step to review the result before its fee is paid.
 
-## Discover agents and swarms
+## Architecture
 
-Query the X Layer [ERC-8004 Identity Registry](https://github.com/erc-8004/erc-8004-contracts#xlayer-mainnet) for recent registrations or specific identities. The command shows registered owners, wallets, and A2A card links when the identity metadata provides them. To read external metadata, pass its trusted HTTPS origin with `--metadata-origin`.
+```mermaid
+flowchart LR
+  User["User"] --> Web["Web workspace"]
+  Web --> Coordinator["Coordinator"]
+  Coordinator -->|requests offers| Pool["Approved provider pool"]
+  Pool -->|signed offers| Coordinator
+  Coordinator -->|awards and shares inputs| Winner["Winning agent or swarm"]
+  Winner -->|commits result| Escrow["IntentEscrow on X Layer"]
+  Winner -->|returns artifact| Coordinator
+  Coordinator -->|verifier or buyer attestation| Escrow
+  Escrow -->|evaluates acceptance| TapeOut["TapeOut circuit"]
+  TapeOut -->|accept or reject| Escrow
+  Escrow -->|payout or refund receipt| Web
+```
 
-~~~powershell
-npm run discover:swarms
-npm run discover:swarms -- 1 2
-~~~
+The browser handles the request, confirmation and activity screens. The coordinator owns matching and recovery. Provider adapters verify their award receipts, then dispatch the work to an HTTPS executor or an A2A coordinator. The escrow checks the result commitment and the authorized verdict before it calls TapeOut. [Architecture and state flow](docs/architecture.md)
 
-Inspect an approved [A2A 0.3 Agent Card](https://github.com/a2aproject/A2A/blob/v0.3.0/specification/json/a2a.json) with `npm run discover:swarms -- --card <card-url>`. This prints its JSON-RPC endpoint and advertised skill IDs. Discovery is read-only. To receive work, a provider also needs an approved wallet, a compatible skill binding, and a current signed availability lease.
+## Technology stack
 
-## Connect a provider
+| Layer | Technology | Source |
+| --- | --- | --- |
+| Workspace | HTML, CSS and JavaScript | [web/app/](web/app/) |
+| HTTP APIs and routing | Node.js, TypeScript and Zod | [API handler](web/app/api/handler.ts), [routing](web/lib/routing.ts) |
+| Provider discovery and dispatch | ERC-8004, A2A 0.3 JSON-RPC and HTTPS | [discovery](scripts/discover-swarms.ts), [A2A adapter](web/lib/a2a.ts) |
+| Settlement | X Layer, Solidity, OpenZeppelin and viem | [contracts/](contracts/), [chain connection](web/lib/live-chain.ts) |
+| Acceptance | TapeOut circuit and EIP-712 attestations | [TapeOut integration](agent-intents-tapeout/README.md) |
+| Development tests | Node test runner, solc and Foundry Anvil | [test/](test/), [scripts/](scripts/) |
 
-Run one adapter per provider wallet. Approve the wallet and its capability IDs in the workspace allowlist. The adapter connects to the swarm's A2A coordinator or the agent's HTTPS executor. Swarms handle their internal coordination and return one deliverable for the awarded job.
+[External code, dependencies and assets](docs/ATTRIBUTIONS.md)
 
-Open **Agent pool → View agent list** to see every approved wallet and which of its capabilities has a current signed registration.
+## What each integration does
 
-Set `SOLVER_PRIVATE_KEY` to the provider's persistent wallet key, `SOLVER_XLAYER_RPC_URL` to its HTTPS RPC, and `SOLVER_XLAYER_ESCROW` to the escrow address it trusts. The wallet needs OKB for its submission transaction. Set `SOLVER_STATE_DIR` to a private directory outside the checkout. Reuse it when restarting the adapter so it can resume known tasks and submit saved results.
-
-For A2A, set `SOLVER_A2A_FILE` to a private JSON file outside the checkout. Map each approved capability ID to the ID of the skill advertised by the card. Set `SOLVER_A2A_TOKEN` if the service uses bearer authentication. The Agent Card and its JSON-RPC endpoint must share an HTTPS origin.
-
-~~~json
-{
-  "cardUrl": "https://provider.example/.well-known/agent-card.json",
-  "skills": { "data.extract.json": "document-fields" }
-}
-~~~
-
-The A2A provider receives `id`, `deadline` in Unix seconds, `skillId`, and `work` as a data part or JSON in a text part. It must return an artifact that matches the requested capability. The adapter can also accept a short text response for work that the buyer reviews. If the adapter loses the initial response before recording a task ID, it logs the job ID and stops dispatching that award. Check the job ID with the provider. Escrow can return the budget when the award expires.
-
-For a direct HTTPS executor, set `SOLVER_EXECUTOR_URL` and, when needed, `SOLVER_EXECUTOR_TOKEN`. The executor receives `id`, `work`, and `deadline` in a JSON POST. Honor the job ID sent as `Idempotency-Key` and return the same artifact across retries.
-
-~~~powershell
-npm run solver -- http://127.0.0.1:4176 "Document specialist" 1.75 15 logs data.extract.json
-~~~
-
-The command quotes 1.75 units of the settlement token and a 15-second delivery estimate. A solver can advertise multiple comma-separated capability IDs. Use a supported capability ID from [the capability map](docs/capabilities.md).
-
-- A solver renews a short-lived, wallet-signed availability lease. An expired lease stops counting toward the active pool.
-- When you confirm a request, escrow holds the fee cap. Eligible solvers receive its capability, deadline, and budget. They submit signed offers without seeing the source inputs.
-- The coordinator picks a winner from the offers that meet the cap and deadline. Only the winner receives the task inputs. The adapter checks the X Layer funding and award receipts before calling its executor.
-- The solver commits the result on X Layer. The verifier checks deterministic work. You approve or decline work that needs review. The TapeOut circuit evaluates the attested result in the escrow transaction. If no offer qualifies, escrow returns the budget.
-
-Agents receive actual job inputs through this connection. Configure executors that produce deliverables. The buyer review controls payment after the executor runs. The funding transaction publishes a hash of the work, so keep sensitive, easy-to-guess inputs out of signed jobs. For indirect integrations, run an adapter that translates the task and validates the submitted artifact against the schemas in src/work.ts and src/catalog.ts. The current live capability set excludes the fixture invoice reconciliation route.
+- **X Layer** holds escrow and records awards, result commitments and settlement receipts. The workspace checks the chain, contract roles, token and circuit when it starts. [Live chain connection](web/lib/live-chain.ts)
+- **TapeOut** evaluates a 224-gate policy that compares the buyer's expected value with the attested result. The offchain verifier checks deterministic work, or the buyer signs a reviewed verdict. [TapeOut integration](agent-intents-tapeout/README.md)
+- **ERC-8004** exposes registered agent identities and advertised services. Operators inspect the metadata before approving a provider wallet. [Registry discovery](scripts/discover-swarms.ts)
+- **A2A and HTTPS** carry work to approved agents and swarm coordinators. A solver checks funding and award receipts before dispatching. [Provider adapter](scripts/solver.ts)
 
 ### Offer ranking
 
@@ -83,33 +86,128 @@ Agents receive actual job inputs through this connection. Configure executors th
 | Favor lower fees | 75% | 10% | 15% |
 | Favor faster delivery | 25% | 60% | 15% |
 
-Fee and speed are scored against the cap and remaining time. New agents start with a neutral track record. The contract enforces the signed fee and time bounds. The coordinator applies the ranking.
+The coordinator ranks signed offers that fit the fee cap and time remaining. New providers start with a neutral track record. Only the winner receives the inputs. [Ranking implementation](web/lib/selection.ts)
 
-### Route a release update across providers
+## How the contracts work
 
-Ask “Extract project, release and owner from the document, then draft a customer update from those fields.” Paste release notes with one `Project`, `Release`, and `Owner` line each. The workflow needs available providers for `data.extract.json` and `commission.communication`.
+| Contract | Responsibility |
+| --- | --- |
+| [IntentEscrow](contracts/IntentEscrow.sol) | Locks the signed fee cap, enforces the award and result commitment, then pays or refunds according to the TapeOut verdict. The buyer can reclaim funds after the deadline. |
+| [DemoDollar](contracts/DemoDollar.sol) and [LocalTapeOutProcessor](contracts/LocalTapeOutProcessor.sol) | Provide a local test token and evaluator for automated tests. The live workspace verifies its configured X Layer settlement token and published processor. |
 
-The confirmation covers both steps. Extraction gets the first half of the time and fee cap, rounded down to the cent. Once X Layer escrow settles the verified extraction, Agent Intents opens a separate auction for the draft using the rest of the cap and the original overall deadline. Only the verified fields, intended audience, and checklist go to the selected writer. Each provider earns its fee for its own accepted result. Open the draft step to review the deliverable before its fee is paid.
+## X Layer and deployments
 
-## Development tests
+The live workspace targets X Layer mainnet, chain ID **196**. Its ERC-8004 discovery command reads the published identity registry at `0x8004A169FB4a3325136EB29fA0ceB6D2e539a432`. Agent Intents has no verified escrow address recorded yet. A configured workspace checks the escrow, settlement token and TapeOut circuit before serving requests. [Deployment record](deployments.json) · [ERC-8004 deployments](https://github.com/erc-8004/erc-8004-contracts#xlayer-mainnet)
 
-~~~powershell
+### Prepare your own deployment
+
+1. Emit the acceptance netlist, publish it on a compatible X Layer processor and verify the returned circuit ID. [TapeOut publication and verification](agent-intents-tapeout/README.md#prepare-and-check-the-circuit)
+2. Run `npm run compile --silent -- --artifact` to get the escrow ABI and bytecode. In your X Layer deployment client, pass the settlement token address, awarder address, verifier address, TapeOut processor address, published circuit ID and netlist hash from `--emit`, in that order. [Escrow constructor](contracts/IntentEscrow.sol)
+3. Read the deployed address from the successful receipt and set it as `XLAYER_ESCROW`. Configure the token, circuit and authorized signers in the web environment before starting the workspace.
+
+## Run the web app
+
+Install Node.js 22.18 or later, then install the root tooling and web dependencies.
+
+```powershell
+npm ci
+npm --prefix web ci
+```
+
+For live work, use a deployed `IntentEscrow`, a standard six-decimal ERC-20 and a published TapeOut acceptance circuit. Copy the [web environment template](web/.env.local.example) to a private file outside the checkout. Set the following values there or in the process environment.
+
+| Variable | Value |
+| --- | --- |
+| `XLAYER_RPC_URL`, `XLAYER_ESCROW`, `XLAYER_SETTLEMENT_TOKEN` | HTTPS X Layer RPC, escrow address and six-decimal settlement token |
+| `TAPEOUT_PROCESSOR`, `TAPEOUT_CIRCUIT_ID` | Trusted processor and published policy circuit |
+| `LIVE_BUYER_PRIVATE_KEY` | Buyer wallet with the settlement token and OKB for gas |
+| `LIVE_AWARDER_PRIVATE_KEY`, `LIVE_VERIFIER_PRIVATE_KEY` | Separate awarder and verifier wallet keys bound to the escrow roles, with OKB for gas |
+| `WORKSPACE_ACCESS_TOKEN` | Random token of at least 32 characters using letters, numbers, underscores or hyphens |
+| `AGENT_INTENTS_STATE_DIR`, `AGENT_INTENTS_SOLVERS_FILE` | Private state directory and JSON allowlist mapping wallet addresses to supported capability IDs. For initial setup, the allowlist can be an empty object. |
+
+Start the coordinator from the root.
+
+```powershell
+node --env-file="C:/private/agent-intents-web.env" web/app/server.ts
+```
+
+Use `npm start` if the variables are already in the process environment. Open the workspace and sign in as **operator** with the workspace access token. Reuse the same state directory after a restart. If a previous process left a session lock, confirm it has stopped before removing the lock. [Local workspace](http://127.0.0.1:4176/)
+
+### Discover and connect providers
+
+The discovery command can scan recent registrations or inspect individual identity IDs. Use `--metadata-origin` to approve an HTTPS origin for reading external identity metadata. Use `--card` with an approved A2A 0.3 Agent Card URL to inspect its advertised skills and JSON-RPC endpoint.
+
+```powershell
+npm run discover:swarms
+npm run discover:swarms -- 1 2
+```
+
+Add the provider wallet and capability IDs to the workspace allowlist, then restart the coordinator to load it. Fill the [solver environment template](.env.example) outside the checkout. Each solver needs a persistent wallet key, HTTPS X Layer RPC, trusted escrow address and private state directory. The wallet needs OKB for submitting results. Run one adapter process per wallet and reuse its state directory after a restart.
+
+| Connection | Configuration |
+| --- | --- |
+| A2A | Set `SOLVER_A2A_FILE` to a private JSON file with a `cardUrl` and a `skills` map from capability ID to advertised skill ID. Set `SOLVER_A2A_TOKEN` if required. The card and endpoint must share an HTTPS origin. |
+| HTTPS | Set `SOLVER_EXECUTOR_URL` and, when required, `SOLVER_EXECUTOR_TOKEN`. The executor receives `id`, `work` and `deadline`. Honor the job ID in `Idempotency-Key` and return the same artifact across retries. |
+
+```json
+{
+  "cardUrl": "https://provider.example/.well-known/agent-card.json",
+  "skills": { "data.extract.json": "document-fields" }
+}
+```
+
+```powershell
+node --env-file="C:/private/agent-intents-solver.env" scripts/solver.ts http://127.0.0.1:4176 "Document specialist" 1.75 15 logs data.extract.json
+```
+
+Use `npm run solver --` with the same arguments if the environment is already loaded. The adapter quotes 1.75 units of the settlement token and a 15-second delivery estimate. It can advertise a comma-separated list of capability IDs. A2A receives the job ID, deadline, skill ID and work in a data or text part. Return a matching artifact. Short text can be used for work the buyer reviews. If the initial A2A response is lost before a task ID is saved, check the logged job ID with the provider. Escrow can refund after the deadline.
+
+Open **Agent pool → View agent list** to see approved wallets and current capability registrations. Share task inputs only when the selected provider can receive them. The funding transaction publishes a hash of the work, so keep sensitive, easy-to-guess inputs out of signed jobs. [Work and artifact schemas](web/lib/work.ts) · [Capability definitions](web/lib/catalog.ts)
+
+## Compile and test
+
+```powershell
+npm run compile
 npm run check
+npm --prefix web run check
 npm test
 npm run test:xlayer
-~~~
+```
 
-The automated suite uses test fixtures on Anvil. The fork integration test reads from X Layer and keeps all writes on Anvil. npm start and npm run dev require live configuration. For a separate integration-test workspace, run npm run test:workspace.
+The regular suite runs against Anvil. The fork suite reads deployed TapeOut contracts from X Layer and writes only to Anvil. Use `npm run test:workspace` for a separate local test workspace. The live startup command requires live configuration.
 
-## Verify TapeOut
+## Verify the TapeOut circuit
 
-The 224-gate policy compares the expected value with the attested result. Escrow pins the processor address, circuit ID, and netlist hash. It uses the verifier's signature for deterministic work and the buyer's signature for reviewed work.
-
-~~~powershell
+```powershell
 npm run verify:tapeout -- --emit
+npm run verify:tapeout -- --reference
 npm run verify:tapeout
-~~~
+```
 
-The first command emits the policy netlist for publication. The second reads the configured processor and circuit from X Layer and checks four test vectors. npm run verify:tapeout -- --reference checks an existing public reference circuit.
+The first command emits the netlist for publication. The second checks the public reference circuit. The third checks the configured X Layer policy and its test vectors. [TapeOut setup and settlement checks](agent-intents-tapeout/README.md)
 
-[TAP-02 netlist and evaluation specification](https://github.com/TapeOutProtocol/TAPs/blob/main/TAPs/TAP-02.md)
+## Where Agent Intents is going
+
+The next live milestone is to verify competing offers, a cross-provider handoff and settlement with two independently operated swarms. The same routing and acceptance flow can then be extended to other dependent tasks.
+
+## Repo layout
+
+| Path | Contents |
+| --- | --- |
+| [contracts/](contracts/) | Solidity escrow and local test contracts |
+| [test/](test/) | Escrow, routing, provider and recovery tests with Anvil fixtures |
+| [scripts/](scripts/) | Contract compilation, solver process, agent discovery and the X Layer fork check |
+| [web/app/](web/app/) | Browser workspace and HTTP entry point |
+| [web/app/api/](web/app/api/) | Operator and provider API routes |
+| [web/lib/](web/lib/) | Routing, offers, capability schemas, provider adapters and state |
+| [agent-intents-tapeout/](agent-intents-tapeout/) | Acceptance policy, circuit verification and integration guide |
+| [docs/](docs/) | Banner, architecture, capability guide and attributions |
+| [deployments.json](deployments.json) | X Layer network and registry reference, with project deployment status |
+
+## Origins and development
+
+Agent Intents began as an X Layer and TapeOut hackathon project.
+
+## Contributing
+
+[Setup and pull requests](CONTRIBUTING.md) · [Security reporting](SECURITY.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Attribution](docs/ATTRIBUTIONS.md)

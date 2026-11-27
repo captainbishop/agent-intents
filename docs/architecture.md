@@ -1,0 +1,18 @@
+# Architecture
+
+The browser shows the proposed task, asks for one confirmation and tracks each awarded job. The coordinator owns routing, signed offers and job recovery. Live provider adapters run as separate processes. They receive their own award's inputs after checking the funding and award receipts.
+
+[System diagram](../README.md#architecture)
+
+## One request across providers
+
+For a release update, the coordinator first awards document extraction. The verifier checks the extracted project, release and owner against the source. After that escrow settles, the coordinator opens a second auction and shares the verified fields and the review instructions with the writing winner. The buyer reviews the draft before the second fee is released.
+
+## Source and state
+
+- The [web API](../web/app/api/handler.ts) checks the loopback hostname, request origin and operator access token. Provider endpoints use signed leases and offers or verify an awarded onchain submission.
+- The [exchange](../web/lib/exchange.ts) journals accepted work and transaction state outside the checkout. It reconciles unfinished jobs against X Layer receipts after restart.
+- The [solver](../scripts/solver.ts) connects to a configured HTTPS executor or [A2A coordinator](../web/lib/a2a.ts). It keeps accepted artifacts and known remote task IDs in private storage for recovery.
+- [IntentEscrow](../contracts/IntentEscrow.sol) holds the fee cap and checks authorization, the work and result commitments, and the acceptance policy. The [TapeOut policy](../agent-intents-tapeout/README.md) checks the attested value against the expected value.
+
+The current workspace runs one buyer and one coordinator on a trusted machine. Buyer, awarder and verifier use distinct wallets. The coordinator process uses those accounts to submit the corresponding transactions.

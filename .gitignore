@@ -17,6 +17,8 @@ session-*.tmp
 # Private configuration and key material
 .env
 .env.*
+!/.env.example
+!/web/.env.local.example
 .npmrc
 *.key
 *.pem

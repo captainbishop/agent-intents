@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { setTimeout as wait } from "node:timers/promises";
-import { startTestApplication } from "../src/server.ts";
-import { expressionCapability, extractCapability, sampleWork } from "../src/work.ts";
+import { startTestApplication } from "../web/app/server.ts";
+import { expressionCapability, extractCapability, sampleWork } from "../web/lib/work.ts";
 
 const app = await startTestApplication({ port: 0, bidWindowMs: 1100, xlayerFork: true });
 try {

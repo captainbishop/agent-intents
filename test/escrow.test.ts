@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createTestClient, hashTypedData, http, keccak256, stringToHex } from "viem";
-import { bidTypes, escrowAbi, evidenceTypes, intentTypes, startChain } from "../src/chain.ts";
+import { bidTypes } from "../web/lib/solver-protocol.ts";
+import { escrowAbi, evidenceTypes, intentTypes, RevertedTransaction } from "../web/lib/contracts.ts";
+import { startChain } from "./fixtures/chain.ts";
 
 test("signed authority, one-time funding, and permissionless recovery from a submitted job", async () => {
   const chain = await startChain();
@@ -32,7 +34,7 @@ test("signed authority, one-time funding, and permissionless recovery from a sub
 
     const offer = { intentId: id, solver: solver.address, fee: 2_400_000n, etaSeconds: 20, validUntil: deadline };
     const signedBid = await solver.signTypedData({ domain, types: bidTypes, primaryType: "Bid", message: offer });
-    await assert.rejects(chain.write(payer, escrow, escrowAbi, "award", [offer, signedBid]));
+    await assert.rejects(chain.write(payer, escrow, escrowAbi, "award", [offer, signedBid]), RevertedTransaction);
     await chain.write(coordinator, escrow, escrowAbi, "award", [offer, signedBid]);
 
     const resultId = keccak256(stringToHex("receipt-fixture"));

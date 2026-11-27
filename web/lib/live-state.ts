@@ -1,24 +1,10 @@
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync,
+import { closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync,
   unlinkSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { join } from "node:path";
 import { deserialize, serialize } from "node:v8";
-import { projectRoot } from "./chain.ts";
+import { privateStateDirectory } from "./repository.ts";
 import type { ExchangeSnapshot } from "./exchange.ts";
-
-export function isRepositoryPath(path: string) {
-  const repository = realpathSync(projectRoot);
-  const location = relative(repository, path);
-  return !location || (!isAbsolute(location) && location !== ".." && !location.startsWith(".." + sep));
-}
-
-export function privateStateDirectory(directory: string) {
-  if (isRepositoryPath(resolve(directory))) throw new Error("Keep live state outside the repository.");
-  mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const path = realpathSync(directory);
-  if (isRepositoryPath(path)) throw new Error("Keep live state outside the repository.");
-  return path;
-}
 
 export function openLiveState(directory: string, binding: string) {
   directory = privateStateDirectory(directory);

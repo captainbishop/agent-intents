@@ -1,7 +1,7 @@
 import { encodeAbiParameters, isAddressEqual, keccak256, parseAbi, parseEventLogs, toHex, zeroAddress } from "viem";
 import type { Abi, Address, PublicClient, TestClient, TransactionReceipt } from "viem";
-import { policyInput } from "./policy.ts";
-import type { buildAcceptancePolicy } from "./policy.ts";
+import { policyInput } from "../../agent-intents-tapeout/policy.ts";
+import type { buildAcceptancePolicy } from "../../agent-intents-tapeout/policy.ts";
 
 const bem = "0x60e62Efa9405d6873C5deaBD4E6CC91c25363952";
 const processor: Address = "0x3A49E01c0080FF9F99B5Df164e7ac27941836603";

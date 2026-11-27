@@ -1,0 +1,5 @@
+{
+  "extends": "../tsconfig.json",
+  "include": ["app/**/*.ts", "lib/**/*.ts", "../scripts/lib/solc.d.ts"],
+  "exclude": ["node_modules"]
+}

@@ -1,11 +1,12 @@
 import { parseArgs } from "node:util";
-import { createPublicClient, http, parseAbi, zeroAddress } from "viem";
+import { createPublicClient, getAddress, http, parseAbi, zeroAddress } from "viem";
 import { z } from "zod";
-import { inspectAgentCard } from "../src/a2a.ts";
-import { providerJson } from "../src/provider-http.ts";
-import { logBlockRanges } from "../src/xlayer-rpc.ts";
+import { inspectAgentCard } from "../web/lib/a2a.ts";
+import { providerJson } from "../web/lib/provider-http.ts";
+import { logBlockRanges } from "../web/lib/xlayer-rpc.ts";
+import deployments from "../deployments.json" with { type: "json" };
 
-const registry = "0x8004A169FB4a3325136EB29fA0ceB6D2e539a432";
+const registry = getAddress(deployments.erc8004IdentityRegistry);
 const abi = parseAbi([
   "function ownerOf(uint256 tokenId) view returns (address)",
   "function tokenURI(uint256 tokenId) view returns (string)",
@@ -53,7 +54,7 @@ async function main() {
   const client = createPublicClient({ transport: http(rpc.href, { timeout: 12000, retryCount: 0 }) });
   const origins = new Set(values["metadata-origin"]?.map((origin) => https(origin).origin));
   const [chainId, block] = await Promise.all([client.getChainId(), client.getBlockNumber()]);
-  if (chainId !== 196) throw new Error("The discovery RPC must be X Layer mainnet.");
+  if (chainId !== deployments.chainId) throw new Error("The discovery RPC must be X Layer mainnet.");
   const ids = [...new Set(positionals.map(integer))];
   if (!ids.length) {
     const to = values["to-block"] ? integer(values["to-block"]) : block;

@@ -3,9 +3,9 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { createA2aProvider, inspectAgentCard } from "../src/a2a.ts";
-import { extractCapability } from "../src/work.ts";
-import type { Capability } from "../src/work.ts";
+import { createA2aProvider, inspectAgentCard } from "../web/lib/a2a.ts";
+import { extractCapability } from "../web/lib/work.ts";
+import type { Capability } from "../web/lib/work.ts";
 
 const cardUrl = "https://swarm.example/.well-known/agent-card.json";
 const card = {
