@@ -5,7 +5,7 @@ import { z } from "zod";
 import { catalog } from "./catalog.ts";
 import { providerJson } from "./provider-http.ts";
 import { isRepositoryPath } from "./repository.ts";
-import { acceptsArtifact, artifactSchema, capabilitySchema, requiredReview } from "./work.ts";
+import { acceptsArtifact, artifactSchema, capabilitySchema, extractCapability, requiredReview } from "./work.ts";
 import type { Artifact, Capability, Work } from "./work.ts";
 
 const modes = z.array(z.string().min(1));
@@ -41,9 +41,15 @@ const modernCard = cardFields.extend({
 });
 const modernProtocol = /^1\.0(?:\.\d+)?$/;
 const wireVersion = z.enum(["0.3", "1.0"]);
+const extractionFormat = z.literal("json-result");
+const skillId = z.string().min(1).max(200);
+const skillBinding = z.union([
+  skillId.transform((id) => ({ id, format: undefined })),
+  z.object({ id: skillId, format: extractionFormat }).strict(),
+]);
 const settingsSchema = z.object({
   cardUrl: z.string().url(),
-  skills: z.partialRecord(capabilitySchema, z.string().min(1).max(200)),
+  skills: z.partialRecord(capabilitySchema, skillBinding),
 }).strict();
 
 const part = z.discriminatedUnion("kind", [
@@ -89,12 +95,14 @@ const lookupErrorSchema = z.object({
 const dispatchSchema = z.discriminatedUnion("state", [
   z.object({ state: z.literal("sending") }),
   z.object({ state: z.literal("task"), id: z.string(), contextId: z.string().optional(), endpoint: z.string(),
-    protocol: wireVersion.default("0.3"), tenant: z.string().optional() }),
+    protocol: wireVersion.default("0.3"), tenant: z.string().optional(), format: extractionFormat.optional() }),
   z.object({ state: z.literal("done"), artifact: artifactSchema }),
 ]);
+const wrappedFields = z.object({ result: z.unknown() });
 type Dispatch = z.infer<typeof dispatchSchema>;
+type ExtractionFormat = z.infer<typeof extractionFormat>;
 type Job = { id: string; deadline: number };
-type Skill = { id: string; acceptsJson: boolean; output: string[] };
+type Skill = { id: string; sendJson: boolean; output: string[]; format?: ExtractionFormat };
 type Endpoint = { endpoint: URL; protocol: z.infer<typeof wireVersion>; tenant?: string };
 type Connection = Endpoint & { bindings: Map<Capability, Skill>; validUntil: number };
 
@@ -176,11 +184,18 @@ async function saveDispatch(path: string, record: Dispatch) {
   }
 }
 
-function deliverable(parts: z.infer<typeof part>[], work: Work): Artifact {
+function deliverable(parts: z.infer<typeof part>[], work: Work, format?: ExtractionFormat): Artifact {
   const candidates = parts.flatMap((entry) => {
     if (entry.kind === "file") return [];
     let raw: unknown;
-    try { raw = entry.kind === "data" ? entry.data : JSON.parse(entry.text); } catch { return []; }
+    if (format === "json-result") {
+      if (entry.kind !== "data") return [];
+      const fields = wrappedFields.safeParse(entry.data);
+      if (!fields.success) return [];
+      raw = { kind: "fields", fields: fields.data.result };
+    } else {
+      try { raw = entry.kind === "data" ? entry.data : JSON.parse(entry.text); } catch { return []; }
+    }
     const parsed = artifactSchema.safeParse(raw);
     return parsed.success ? [parsed.data] : [];
   });
@@ -194,7 +209,7 @@ function deliverable(parts: z.infer<typeof part>[], work: Work): Artifact {
 
 export function createA2aProvider(configuration: unknown, capabilities: Capability[], token?: string) {
   const parsed = settingsSchema.safeParse(configuration);
-  if (!parsed.success) throw new A2aConnectionError("Provide a cardUrl and a skills map from capability IDs to Agent Card skill IDs.");
+  if (!parsed.success) throw new A2aConnectionError("Provide a cardUrl and valid Agent Card skill bindings.");
   const settings = parsed.data;
   const source = httpsUrl(settings.cardUrl);
   const headers = { "Content-Type": "application/json", ...(token ? { Authorization: "Bearer " + token } : {}) };
@@ -208,8 +223,9 @@ export function createA2aProvider(configuration: unknown, capabilities: Capabili
     if (current.auth === "bearer" && !token?.trim()) throw new A2aConnectionError("The Agent Card requires a configured bearer token.");
     const bindings = new Map<Capability, Skill>();
     for (const capability of capabilities) {
-      const skill: z.infer<typeof modernSkill> | undefined = current.card.skills.find(({ id }) => id === settings.skills[capability]);
-      if (!skill) throw new A2aConnectionError("The Agent Card does not advertise the approved skill for " + capability + ".");
+      const binding = settings.skills[capability];
+      const skill: z.infer<typeof modernSkill> | undefined = current.card.skills.find(({ id }) => id === binding?.id);
+      if (!binding || !skill) throw new A2aConnectionError("The Agent Card does not advertise the approved skill for " + capability + ".");
       if (current.protocol === "1.0" && skill.securityRequirements) {
         const auth = authentication(skill.securityRequirements, current.card.securitySchemes);
         if (auth === "unsupported") throw new A2aConnectionError("The approved skill requires an unsupported authentication scheme.");
@@ -221,10 +237,13 @@ export function createA2aProvider(configuration: unknown, capabilities: Capabili
       const acceptsJson = input.includes("application/json");
       const needsReview = catalog.find(({ id }) => id === capability)?.acceptance === "review";
       const supportedOutput = output.filter((mode) => mode === "application/json" || (needsReview && mode === "text/plain"));
+      if (binding.format && (capability !== extractCapability || !acceptsText || !output.includes("application/json"))) {
+        throw new A2aConnectionError("The json-result format requires document extraction with plain text input and JSON output.");
+      }
       if ((!acceptsText && !acceptsJson) || !supportedOutput.length) {
         throw new A2aConnectionError("The approved skill cannot handle the required input or deliverable for " + capability + ".");
       }
-      bindings.set(capability, { id: skill.id, acceptsJson, output: supportedOutput });
+      bindings.set(capability, { id: skill.id, sendJson: !binding.format && acceptsJson, output: supportedOutput, format: binding.format });
     }
     connection = { endpoint: current.endpoint, protocol: current.protocol, tenant: current.tenant, bindings, validUntil: Date.now() + 30000 };
     return connection;
@@ -290,11 +309,13 @@ export function createA2aProvider(configuration: unknown, capabilities: Capabili
     if (remaining <= 0) return;
     const signal = AbortSignal.timeout(remaining);
     let target: Endpoint;
+    let format: ExtractionFormat | undefined;
     let result;
     if (previous?.state === "task") {
       const endpoint = httpsUrl(previous.endpoint);
       if (endpoint.origin !== source.origin) throw new Error("The saved task endpoint is outside the approved origin.");
       target = { endpoint, protocol: previous.protocol, tenant: previous.tenant };
+      format = previous.format;
       result = await getTask(target, previous.id, previous.contextId, signal);
     } else {
       const current = await refresh();
@@ -302,23 +323,27 @@ export function createA2aProvider(configuration: unknown, capabilities: Capabili
       if (!skill) throw new Error("The provider has no approved skill binding for this job.");
       if (signal.aborted) return;
       target = current;
+      format = skill.format;
       // Persist the send before dispatch. A2A does not promise that sending twice is idempotent.
       await writeFile(path, JSON.stringify({ state: "sending" }), { flag: "wx", mode: 0o600, flush: true });
       const data = { id: job.id, deadline: job.deadline, skillId: skill.id, work };
-      const text = "Return one Agent Intents deliverable for this task as JSON. " +
+      const text = format === "json-result" && work.capability === extractCapability ?
+        "Return a JSON object with three lowercase string keys: project, release, owner. " +
+        "Copy the values exactly as written.\n\n" + work.document :
+        "Return one Agent Intents deliverable for this task as JSON. " +
         'Use {"kind":"fields","fields":{...}}, {"kind":"program","instructions":[...]}, or ' +
         '{"kind":"report","rows":[{"label":"...","value":"..."}]}. ' + JSON.stringify(data);
       const modern = target.protocol === "1.0";
       result = await rpc(target, "send", {
         message: {
           ...(modern ? { role: "ROLE_USER" } : { kind: "message", role: "user" }), messageId: job.id,
-          parts: [skill.acceptsJson ? (modern ? { data } : { kind: "data", data }) : (modern ? { text } : { kind: "text", text })],
+          parts: [skill.sendJson ? (modern ? { data } : { kind: "data", data }) : (modern ? { text } : { kind: "text", text })],
         },
         configuration: { ...(modern ? { returnImmediately: true } : { blocking: false }), historyLength: 0, acceptedOutputModes: skill.output },
       }, signal);
       if (result.kind === "task") {
         await saveDispatch(path, { state: "task", id: result.id, contextId: result.contextId,
-          endpoint: target.endpoint.href, protocol: target.protocol, tenant: target.tenant });
+          endpoint: target.endpoint.href, protocol: target.protocol, tenant: target.tenant, format });
       }
     }
 
@@ -335,7 +360,7 @@ export function createA2aProvider(configuration: unknown, capabilities: Capabili
     }
     const parts = result.kind === "message" ? result.parts :
       result.artifacts?.length ? result.artifacts.flatMap((artifact) => artifact.parts) : result.status.message?.parts ?? [];
-    const artifact = deliverable(parts, work);
+    const artifact = deliverable(parts, work, format);
     await saveDispatch(path, { state: "done", artifact });
     return artifact;
   }

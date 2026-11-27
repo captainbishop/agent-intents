@@ -174,6 +174,15 @@ Fill the [solver environment template](.env.example) outside the checkout. Each 
 }
 ```
 
+For Rooms by Aurmada's JSON Extractor, use the `json-result` format. The solver sends the document as plain text and reads the fields from `data.result`. Use public documents for Rooms jobs, which can publish requests and results. [JSON Extractor Agent Card](https://rooms.aurmada.com/agents/json-extractor/.well-known/agent-card.json)
+
+```json
+{
+  "cardUrl": "https://rooms.aurmada.com/agents/json-extractor/.well-known/agent-card.json",
+  "skills": { "data.extract.json": { "id": "text-to-json", "format": "json-result" } }
+}
+```
+
 Check an A2A provider with the same comma-separated capability IDs you plan to advertise.
 
 ```powershell
@@ -188,7 +197,7 @@ Add the provider wallet and capability IDs to the workspace allowlist, then rest
 node --env-file="C:/private/agent-intents-solver.env" scripts/solver.ts http://127.0.0.1:4176 "Document specialist" 1.75 15 logs data.extract.json
 ```
 
-Use `npm run solver --` with the same arguments if the environment is already loaded. The adapter quotes 1.75 units of the settlement token and a 15-second delivery estimate. It can advertise a comma-separated list of capability IDs. A2A receives the job ID, deadline, skill ID and work in a data or text part. Return a matching artifact. Short text can be used for work the buyer reviews. A saved task retains the endpoint, protocol and tenant for recovery. If the initial A2A response is lost before a task ID is saved, check the logged job ID with the provider. Escrow can refund after the deadline.
+Use `npm run solver --` with the same arguments if the environment is already loaded. The adapter quotes 1.75 units of the settlement token and a 15-second delivery estimate. It can advertise a comma-separated list of capability IDs. A2A sends the job ID, deadline, skill ID and work in a data or text part by default. Return a matching artifact. Short text can be used for work the buyer reviews. A saved task retains the endpoint, protocol, tenant and result format for recovery. If the initial A2A response is lost before a task ID is saved, check the logged job ID with the provider. Escrow can refund after the deadline.
 
 Independent operators can run their solvers on their own machines through a dedicated HTTPS endpoint. [Remote solver setup](docs/xlayer-testnet.md#connect-independently-operated-solvers)
 

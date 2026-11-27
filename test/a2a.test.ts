@@ -203,6 +203,56 @@ test("an A2A 1.0 text-only provider can return a reviewed deliverable", async ({
   }
 });
 
+test("A2A document extraction resumes and reads fields wrapped in a JSON result", async ({ mock }) => {
+  const directory = await mkdtemp(join(tmpdir(), "agent-intents-a2a-"));
+  const dispatch = join(directory, "dispatch.json");
+  const request = job();
+  const extractionSettings = { cardUrl, skills: { [extractCapability]: { id: "text-to-json", format: "json-result" } } };
+  const { id, contextId } = remoteTask;
+  let disconnected = true;
+  const methods: string[] = [];
+  mock.method(globalThis, "fetch", async (url: URL, init?: RequestInit) => {
+    if (!init?.method) {
+      assert.ok(disconnected, "The saved task should resume without reloading its card");
+      return Response.json({ ...card, skills: [{ id: "text-to-json", name: "Text to JSON",
+        inputModes: ["text/plain", "application/json"], outputModes: ["text/markdown", "application/json"] }],
+        supportedInterfaces: [{ url: card.url, protocolBinding: "JSONRPC", protocolVersion: "1.0" }],
+      });
+    }
+    assert.equal(url.href, card.url);
+    assert.equal(new Headers(init.headers).get("A2A-Version"), "1.0");
+    const body = JSON.parse(String(init.body));
+    methods.push(body.method);
+    if (body.method === "SendMessage") {
+      const [{ text }] = body.params.message.parts;
+      assert.ok(text.endsWith(work.document));
+      assert.match(text, /project, release, owner/);
+      assert.ok(!text.includes(request.id));
+      assert.deepEqual(body.params.configuration.acceptedOutputModes, ["application/json"]);
+      return Response.json({ jsonrpc: "2.0", id: body.id, result: {
+        task: { id, contextId, status: { state: "TASK_STATE_WORKING" } },
+      } });
+    }
+    assert.equal(body.method, "GetTask");
+    assert.equal(body.params.id, id);
+    if (disconnected) return new Response(null, { status: 503 });
+    return Response.json({ jsonrpc: "2.0", id: body.id, result: {
+      id, contextId, status: { state: "TASK_STATE_COMPLETED" }, artifacts: [{ parts: [
+        { mediaType: "text/markdown", text: "```json\n" + JSON.stringify(artifact.fields) + "\n```\n\nExtracted fields." },
+        { mediaType: "application/json", data: { result: artifact.fields, model: "extractor" } },
+      ] }],
+    } });
+  });
+  try {
+    await assert.rejects(createA2aProvider(extractionSettings, capabilities).execute(request, work, dispatch), /503/);
+    disconnected = false;
+    assert.deepEqual(await createA2aProvider(settings, capabilities).execute(request, work, dispatch), artifact);
+    assert.deepEqual(methods, ["SendMessage", "GetTask", "GetTask"]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("the adapter rejects an artifact for a different capability", async ({ mock }) => {
   const directory = await mkdtemp(join(tmpdir(), "agent-intents-a2a-"));
   mock.method(globalThis, "fetch", async (_url: URL, init?: RequestInit) => {
