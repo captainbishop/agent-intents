@@ -3,6 +3,7 @@ import { readFile, realpath, rename, unlink, writeFile } from "node:fs/promises"
 import { setTimeout as wait } from "node:timers/promises";
 import { z } from "zod";
 import { catalog } from "./catalog.ts";
+import { draftingCapability } from "./handoff.ts";
 import { providerJson } from "./provider-http.ts";
 import { isRepositoryPath } from "./repository.ts";
 import { acceptsArtifact, artifactSchema, capabilitySchema, extractCapability, requiredReview } from "./work.ts";
@@ -41,11 +42,11 @@ const modernCard = cardFields.extend({
 });
 const modernProtocol = /^1\.0(?:\.\d+)?$/;
 const wireVersion = z.enum(["0.3", "1.0"]);
-const extractionFormat = z.literal("json-result");
+const resultFormat = z.enum(["json-result", "draft-text"]);
 const skillId = z.string().min(1).max(200);
 const skillBinding = z.union([
   skillId.transform((id) => ({ id, format: undefined })),
-  z.object({ id: skillId, format: extractionFormat }).strict(),
+  z.object({ id: skillId, format: resultFormat }).strict(),
 ]);
 const settingsSchema = z.object({
   cardUrl: z.string().url(),
@@ -95,14 +96,14 @@ const lookupErrorSchema = z.object({
 const dispatchSchema = z.discriminatedUnion("state", [
   z.object({ state: z.literal("sending") }),
   z.object({ state: z.literal("task"), id: z.string(), contextId: z.string().optional(), endpoint: z.string(),
-    protocol: wireVersion.default("0.3"), tenant: z.string().optional(), format: extractionFormat.optional() }),
+    protocol: wireVersion.default("0.3"), tenant: z.string().optional(), format: resultFormat.optional() }),
   z.object({ state: z.literal("done"), artifact: artifactSchema }),
 ]);
 const wrappedFields = z.object({ result: z.unknown() });
 type Dispatch = z.infer<typeof dispatchSchema>;
-type ExtractionFormat = z.infer<typeof extractionFormat>;
+type ResultFormat = z.infer<typeof resultFormat>;
 type Job = { id: string; deadline: number };
-type Skill = { id: string; sendJson: boolean; output: string[]; format?: ExtractionFormat };
+type Skill = { id: string; sendJson: boolean; output: string[]; format?: ResultFormat };
 type Endpoint = { endpoint: URL; protocol: z.infer<typeof wireVersion>; tenant?: string };
 type Connection = Endpoint & { bindings: Map<Capability, Skill>; validUntil: number };
 
@@ -184,8 +185,8 @@ async function saveDispatch(path: string, record: Dispatch) {
   }
 }
 
-function deliverable(parts: z.infer<typeof part>[], work: Work, format?: ExtractionFormat): Artifact {
-  const candidates = parts.flatMap((entry) => {
+function deliverable(parts: z.infer<typeof part>[], work: Work, format?: ResultFormat): Artifact {
+  const candidates = format === "draft-text" ? [] : parts.flatMap((entry) => {
     if (entry.kind === "file") return [];
     let raw: unknown;
     if (format === "json-result") {
@@ -236,9 +237,14 @@ export function createA2aProvider(configuration: unknown, capabilities: Capabili
       const acceptsText = input.includes("text/plain");
       const acceptsJson = input.includes("application/json");
       const needsReview = catalog.find(({ id }) => id === capability)?.acceptance === "review";
-      const supportedOutput = output.filter((mode) => mode === "application/json" || (needsReview && mode === "text/plain"));
-      if (binding.format && (capability !== extractCapability || !acceptsText || !output.includes("application/json"))) {
+      const draftText = binding.format === "draft-text";
+      const supportedOutput = output.filter((mode) => draftText ? mode === "text/plain" || mode === "text/markdown" :
+        mode === "application/json" || (needsReview && mode === "text/plain"));
+      if (binding.format === "json-result" && (capability !== extractCapability || !acceptsText || !output.includes("application/json"))) {
         throw new A2aConnectionError("The json-result format requires document extraction with plain text input and JSON output.");
+      }
+      if (draftText && (capability !== draftingCapability || !acceptsText || !supportedOutput.length)) {
+        throw new A2aConnectionError("The draft-text format requires a writing skill with plain text input and text or Markdown output.");
       }
       if ((!acceptsText && !acceptsJson) || !supportedOutput.length) {
         throw new A2aConnectionError("The approved skill cannot handle the required input or deliverable for " + capability + ".");
@@ -309,7 +315,7 @@ export function createA2aProvider(configuration: unknown, capabilities: Capabili
     if (remaining <= 0) return;
     const signal = AbortSignal.timeout(remaining);
     let target: Endpoint;
-    let format: ExtractionFormat | undefined;
+    let format: ResultFormat | undefined;
     let result;
     if (previous?.state === "task") {
       const endpoint = httpsUrl(previous.endpoint);
@@ -327,12 +333,18 @@ export function createA2aProvider(configuration: unknown, capabilities: Capabili
       // Persist the send before dispatch. A2A does not promise that sending twice is idempotent.
       await writeFile(path, JSON.stringify({ state: "sending" }), { flag: "wx", mode: 0o600, flush: true });
       const data = { id: job.id, deadline: job.deadline, skillId: skill.id, work };
-      const text = format === "json-result" && work.capability === extractCapability ?
-        "Return a JSON object with three lowercase string keys: project, release, owner. " +
-        "Copy the values exactly as written.\n\n" + work.document :
-        "Return one Agent Intents deliverable for this task as JSON. " +
-        'Use {"kind":"fields","fields":{...}}, {"kind":"program","instructions":[...]}, or ' +
-        '{"kind":"report","rows":[{"label":"...","value":"..."}]}. ' + JSON.stringify(data);
+      let text: string;
+      if (format === "json-result" && work.capability === extractCapability) {
+        text = "Return a JSON object with three lowercase string keys: project, release, owner. " +
+          "Copy the values exactly as written.\n\n" + work.document;
+      } else if (format === "draft-text" && work.capability === draftingCapability) {
+        text = "Rewrite the brief as the requested draft for its intended audience. Keep the supplied facts and follow the checklist. " +
+          "Return only the draft, up to 400 characters.\n\n" + work.source + "\n\nChecklist\n" + work.checklist.join("\n");
+      } else {
+        text = "Return one Agent Intents deliverable for this task as JSON. " +
+          'Use {"kind":"fields","fields":{...}}, {"kind":"program","instructions":[...]}, or ' +
+          '{"kind":"report","rows":[{"label":"...","value":"..."}]}. ' + JSON.stringify(data);
+      }
       const modern = target.protocol === "1.0";
       result = await rpc(target, "send", {
         message: {

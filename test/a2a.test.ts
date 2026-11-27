@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createA2aProvider, inspectAgentCard } from "../web/lib/a2a.ts";
+import { draftingCapability, draftingWork } from "../web/lib/handoff.ts";
 import { extractCapability } from "../web/lib/work.ts";
 import type { Capability } from "../web/lib/work.ts";
 
@@ -248,6 +249,48 @@ test("A2A document extraction resumes and reads fields wrapped in a JSON result"
     disconnected = false;
     assert.deepEqual(await createA2aProvider(settings, capabilities).execute(request, work, dispatch), artifact);
     assert.deepEqual(methods, ["SendMessage", "GetTask", "GetTask"]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("an A2A drafting specialist receives the handoff brief as text and returns a draft for review", async ({ mock }) => {
+  const directory = await mkdtemp(join(tmpdir(), "agent-intents-a2a-"));
+  const dispatch = join(directory, "dispatch.json");
+  const handoff = { audience: "Customers", checklist: ["Include the release number.", "Name the owner."] };
+  const draftWork = draftingWork(handoff, { kind: "fields", fields: artifact.fields });
+  assert.ok(draftWork.capability === draftingCapability);
+  const draftSettings = { cardUrl, skills: { [draftingCapability]: { id: "rewrite", format: "draft-text" } } };
+  const draft = "Atlas 2.1 is ready for customers. Ada owns the release.";
+  const { id, contextId } = remoteTask;
+  mock.method(globalThis, "fetch", async (url: URL, init?: RequestInit) => {
+    if (!init?.method) return Response.json({ ...card, skills: [{ id: "rewrite", name: "Rewrite",
+      inputModes: ["text/plain", "application/json"], outputModes: ["text/markdown", "application/json"] }],
+      supportedInterfaces: [{ url: card.url, protocolBinding: "JSONRPC", protocolVersion: "1.0" }],
+    });
+    assert.equal(url.href, card.url);
+    const body = JSON.parse(String(init.body));
+    if (body.method === "SendMessage") {
+      const [part] = body.params.message.parts;
+      assert.deepEqual(Object.keys(part), ["text"]);
+      assert.match(part.text, /"audience":"Customers"/);
+      assert.match(part.text, /"facts":\{"project":"Atlas","release":"2.1","owner":"Ada"\}/);
+      for (const item of handoff.checklist) assert.ok(part.text.includes(item));
+      assert.deepEqual(body.params.configuration.acceptedOutputModes, ["text/markdown"]);
+      return Response.json({ jsonrpc: "2.0", id: body.id, result: { task: { id, contextId, status: { state: "TASK_STATE_WORKING" } } } });
+    }
+    assert.equal(body.method, "GetTask");
+    assert.equal(body.params.id, id);
+    return Response.json({ jsonrpc: "2.0", id: body.id, result: {
+      id, contextId, status: { state: "TASK_STATE_COMPLETED" }, artifacts: [{ parts: [
+        { mediaType: "text/markdown", text: draft },
+        { mediaType: "application/json", data: { kind: "report", rows: [{ label: "Metadata", value: "Mirror of draft" }] } },
+      ] }],
+    } });
+  });
+  try {
+    assert.deepEqual(await createA2aProvider(draftSettings, [draftingCapability]).execute(job(), draftWork, dispatch),
+      { kind: "report", rows: [{ label: "Deliverable", value: draft }] });
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

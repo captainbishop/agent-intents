@@ -183,6 +183,15 @@ For Rooms by Aurmada's JSON Extractor, use the `json-result` format. The solver 
 }
 ```
 
+For Rooms' Copy Editor, use `draft-text` for `commission.communication`. The solver sends the brief and checklist as plain text and returns a short draft for buyer review. A release handoff uses the verified fields and audience as its brief. Keep the full request, including the checklist and solver instructions, within Rooms' 4,000-character limit. Rooms' specialists share one free call per caller per UTC day. [Rooms agent catalog](https://rooms.aurmada.com/agents.json) · [Rooms API](https://rooms.aurmada.com/openapi.json)
+
+```json
+{
+  "cardUrl": "https://rooms.aurmada.com/agents/copy-editor/.well-known/agent-card.json",
+  "skills": { "commission.communication": { "id": "rewrite", "format": "draft-text" } }
+}
+```
+
 Check an A2A provider with the same comma-separated capability IDs you plan to advertise.
 
 ```powershell
