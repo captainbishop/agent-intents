@@ -1,9 +1,6 @@
-import { connectXLayerRpc, DeploymentCheckError, deploymentAddress, deploymentSchema, verifyXLayerDeployment } from "../web/lib/deployment.ts";
+import { connectXLayerRpc, DeploymentCheckError, deploymentRolesSchema, deploymentSchema, verifyXLayerDeployment } from "../web/lib/deployment.ts";
 
-const verificationConfig = deploymentSchema.extend({
-  XLAYER_AWARDER: deploymentAddress,
-  XLAYER_VERIFIER: deploymentAddress,
-});
+const verificationConfig = deploymentSchema.extend(deploymentRolesSchema.shape);
 const settings = verificationConfig.safeParse(process.env);
 if (!settings.success) {
   const fields = settings.error.issues.map(({ path }) => path.join("."));

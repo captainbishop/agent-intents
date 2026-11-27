@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Abi } from "viem";
+import type { Abi, Hex } from "viem";
 import solc from "solc";
 import { projectRoot } from "../../web/lib/repository.ts";
 
@@ -31,4 +31,10 @@ export function compileContracts() {
   if (errors.length || !result.contracts) throw new Error(errors.map((entry) => entry.formattedMessage).join("\n"));
   compilation = result.contracts;
   return compilation;
+}
+
+export function compileEscrow() {
+  const escrow = compileContracts()["IntentEscrow.sol"]?.IntentEscrow;
+  if (!escrow?.evm.bytecode.object) throw new Error("Missing IntentEscrow bytecode.");
+  return { abi: escrow.abi, bytecode: ("0x" + escrow.evm.bytecode.object) as Hex };
 }

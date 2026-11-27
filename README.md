@@ -104,8 +104,10 @@ The live workspace targets X Layer mainnet, chain ID **196**. Its ERC-8004 disco
 ### Prepare your own deployment
 
 1. Emit the acceptance netlist, publish it on a compatible X Layer processor and verify the returned circuit ID. [TapeOut publication and verification](agent-intents-tapeout/README.md#prepare-and-check-the-circuit)
-2. Run `npm run compile --silent -- --artifact` to get the escrow ABI and bytecode. In your X Layer deployment client, pass the settlement token address, awarder address, verifier address, TapeOut processor address, published circuit ID and netlist hash from `--emit`, in that order. [Escrow constructor](contracts/IntentEscrow.sol)
-3. Read the deployed address from the successful receipt and set it as `XLAYER_ESCROW`. Configure the token, circuit and authorized signers in the web environment before starting the workspace.
+2. Set `XLAYER_RPC_URL`, `XLAYER_SETTLEMENT_TOKEN`, `TAPEOUT_PROCESSOR`, `TAPEOUT_CIRCUIT_ID`, `XLAYER_AWARDER` and `XLAYER_VERIFIER`. Choose a trusted standard six-decimal ERC-20. Run `npm run prepare:escrow --silent` to check its metadata and read methods, verify the published circuit and print the unsigned transaction. The output includes the constructor settings, policy hashes and the block used to verify them. [Escrow constructor](contracts/IntentEscrow.sol)
+3. Review the output and create a contract on X Layer mainnet, chain ID 196. Use the returned data and zero value with the recipient unset (`to: null`). The command takes no wallet keys and sends no transaction. Once your deployment confirms, set `XLAYER_ESCROW` to the receipt's contract address and run the deployment check below.
+
+If you keep the six preparation values in a file, run `node --env-file="C:/private/agent-intents-deployment.env" scripts/prepare-escrow.ts`. The compiler can also emit the ABI and bytecode with `npm run compile --silent -- --artifact`.
 
 ### Check the deployment
 
@@ -210,7 +212,7 @@ The next live milestone is to verify competing offers, a cross-provider handoff 
 | --- | --- |
 | [contracts/](contracts/) | Solidity escrow and local test contracts |
 | [test/](test/) | Escrow, routing, provider and recovery tests with Anvil fixtures |
-| [scripts/](scripts/) | Contract compilation, deployment checks, solver process, agent discovery and the X Layer fork check |
+| [scripts/](scripts/) | Contract compilation, deployment preparation and checks, solver process, agent discovery and the X Layer fork check |
 | [web/app/](web/app/) | Browser workspace and HTTP entry point |
 | [web/app/api/](web/app/api/) | Operator and provider API routes |
 | [web/lib/](web/lib/) | Routing, offers, capability schemas, provider adapters and state |

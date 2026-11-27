@@ -4,20 +4,21 @@ import type { Address, PublicClient } from "viem";
 import { z } from "zod";
 import { buildAcceptancePolicy, policyInput } from "../../agent-intents-tapeout/policy.ts";
 import deployments from "../../deployments.json" with { type: "json" };
-import { escrowAbi } from "./contracts.ts";
+import { escrowAbi, tokenAbi } from "./contracts.ts";
 
 export const deploymentAddress = z.string().refine((value) => isAddress(value) && !isAddressEqual(value, zeroAddress))
   .transform((value) => getAddress(value));
-export const deploymentSchema = z.object({
+export const settlementSchema = z.object({
   XLAYER_RPC_URL: z.url({ protocol: /^https$/ }),
-  XLAYER_ESCROW: deploymentAddress,
   XLAYER_SETTLEMENT_TOKEN: deploymentAddress,
   TAPEOUT_PROCESSOR: deploymentAddress,
   TAPEOUT_CIRCUIT_ID: z.string().regex(/^[1-9]\d{0,77}$/).transform(BigInt).refine((id) => id <= maxUint256),
 });
-type Deployment = Omit<z.output<typeof deploymentSchema>, "XLAYER_RPC_URL">;
-type ReadClient = Pick<PublicClient, "getChainId" | "getBlock" | "readContract">;
-type Roles = { awarder: Address; verifier: Address };
+export const deploymentSchema = settlementSchema.extend({ XLAYER_ESCROW: deploymentAddress });
+export const deploymentRolesSchema = z.object({ XLAYER_AWARDER: deploymentAddress, XLAYER_VERIFIER: deploymentAddress });
+export type SettlementConfig = Omit<z.output<typeof settlementSchema>, "XLAYER_RPC_URL">;
+export type DeploymentReader = Pick<PublicClient, "getChainId" | "getBlock" | "readContract">;
+export type DeploymentRoles = { awarder: Address; verifier: Address };
 
 const deploymentAbi = parseAbi([
   "function awarder() view returns (address)",
@@ -51,7 +52,14 @@ async function read<T>(label: string, operation: () => Promise<T>) {
   catch { throw new DeploymentCheckError("Could not read " + label + "."); }
 }
 
-export async function verifyXLayerDeployment(client: ReadClient, config: Deployment, roles: Roles) {
+export async function verifyXLayerDeployment(client: DeploymentReader, config: SettlementConfig & { XLAYER_ESCROW: Address }, roles: DeploymentRoles) {
+  const escrow = deploymentAddress.safeParse(config.XLAYER_ESCROW);
+  if (!escrow.success) throw new DeploymentCheckError("Set a valid X Layer escrow address.");
+  const settlement = await verifyXLayerSettlement(client, config, roles, escrow.data);
+  return { escrow: escrow.data, ...settlement };
+}
+
+export async function verifyXLayerSettlement(client: DeploymentReader, config: SettlementConfig, roles: DeploymentRoles, escrow?: Address) {
   if (isAddressEqual(roles.awarder, roles.verifier)) {
     throw new DeploymentCheckError("Use separate expected awarder and verifier addresses.");
   }
@@ -60,37 +68,41 @@ export async function verifyXLayerDeployment(client: ReadClient, config: Deploym
     throw new DeploymentCheckError("Expected X Layer mainnet (" + deployments.chainId + "). RPC returned " + chainId + ".");
   }
   const { number: blockNumber, hash: blockHash } = await read("the latest X Layer block", () => client.getBlock({ blockTag: "latest" }));
-  const { XLAYER_ESCROW: escrow, XLAYER_SETTLEMENT_TOKEN: token, TAPEOUT_PROCESSOR: processor, TAPEOUT_CIRCUIT_ID: circuitId } = config;
-  const settings = { address: escrow, abi: deploymentAbi, blockNumber } as const;
-  const [awarder, verifier, asset, evaluator, circuit, requiresExactFunding, commitment] = await read("the escrow configuration", () =>
-    Promise.all([
-      client.readContract({ ...settings, functionName: "awarder" }),
-      client.readContract({ ...settings, functionName: "verifier" }),
-      client.readContract({ ...settings, functionName: "token" }),
-      client.readContract({ ...settings, functionName: "processor" }),
-      client.readContract({ ...settings, functionName: "circuitId" }),
-      client.readContract({ ...settings, functionName: "exactFunding" }),
-      client.readContract({ ...settings, abi: escrowAbi, functionName: "policyHash" }),
-    ]));
-  if (!isAddressEqual(awarder, roles.awarder)) throw new DeploymentCheckError("The escrow awarder address does not match.");
-  if (!isAddressEqual(verifier, roles.verifier)) throw new DeploymentCheckError("The escrow verifier address does not match.");
-  if (!isAddressEqual(asset, token)) throw new DeploymentCheckError("The escrow settlement token address does not match.");
-  if (!isAddressEqual(evaluator, processor)) throw new DeploymentCheckError("The escrow TapeOut processor address does not match.");
-  if (circuit !== circuitId) throw new DeploymentCheckError("The escrow TapeOut circuit ID does not match.");
-  if (!requiresExactFunding) throw new DeploymentCheckError("The escrow must enforce exact funding.");
-
+  const { XLAYER_SETTLEMENT_TOKEN: token, TAPEOUT_PROCESSOR: processor, TAPEOUT_CIRCUIT_ID: circuitId } = config;
   const policy = buildAcceptancePolicy();
   const policyHash = keccak256(encodeAbiParameters(
     [{ type: "address" }, { type: "uint256" }, { type: "bytes32" }], [processor, circuitId, policy.hash],
   ));
-  if (commitment !== policyHash) throw new DeploymentCheckError("The escrow policy commitment does not match the expected netlist.");
+
+  if (escrow) {
+    const settings = { address: escrow, abi: deploymentAbi, blockNumber } as const;
+    const [awarder, verifier, asset, evaluator, circuit, requiresExactFunding, commitment] = await read("the escrow configuration", () =>
+      Promise.all([
+        client.readContract({ ...settings, functionName: "awarder" }),
+        client.readContract({ ...settings, functionName: "verifier" }),
+        client.readContract({ ...settings, functionName: "token" }),
+        client.readContract({ ...settings, functionName: "processor" }),
+        client.readContract({ ...settings, functionName: "circuitId" }),
+        client.readContract({ ...settings, functionName: "exactFunding" }),
+        client.readContract({ ...settings, abi: escrowAbi, functionName: "policyHash" }),
+      ]));
+    if (!isAddressEqual(awarder, roles.awarder)) throw new DeploymentCheckError("The escrow awarder address does not match.");
+    if (!isAddressEqual(verifier, roles.verifier)) throw new DeploymentCheckError("The escrow verifier address does not match.");
+    if (!isAddressEqual(asset, token)) throw new DeploymentCheckError("The escrow settlement token address does not match.");
+    if (!isAddressEqual(evaluator, processor)) throw new DeploymentCheckError("The escrow TapeOut processor address does not match.");
+    if (circuit !== circuitId) throw new DeploymentCheckError("The escrow TapeOut circuit ID does not match.");
+    if (!requiresExactFunding) throw new DeploymentCheckError("The escrow must enforce exact funding.");
+    if (commitment !== policyHash) throw new DeploymentCheckError("The escrow policy commitment does not match the expected netlist.");
+  }
 
   const metadata = { address: token, abi: tokenMetadataAbi, blockNumber } as const;
   const published = { address: processor, abi: processorAbi, blockNumber } as const;
   const [[decimals, tokenSymbol], [info, netlist, accepted, rejected]] = await Promise.all([
-    read("settlement token metadata", () => Promise.all([
+    read("the settlement token ERC-20 interface", () => Promise.all([
       client.readContract({ ...metadata, functionName: "decimals" }),
       client.readContract({ ...metadata, functionName: "symbol" }),
+      client.readContract({ ...metadata, abi: tokenAbi, functionName: "balanceOf", args: [roles.awarder] }),
+      client.readContract({ ...metadata, abi: tokenAbi, functionName: "allowance", args: [roles.awarder, escrow ?? roles.verifier] }),
     ])),
     read("the published TapeOut circuit", () => Promise.all([
       client.readContract({ ...published, functionName: "circuitInfo", args: [circuitId] }),
@@ -110,5 +122,5 @@ export async function verifyXLayerDeployment(client: ReadClient, config: Deploym
   }
   const atHeight = await read("the verification block", () => client.getBlock({ blockNumber }));
   if (atHeight.hash !== blockHash) throw new DeploymentCheckError("The verification block changed. Run the deployment check again.");
-  return { chainId, blockNumber, blockHash, escrow, token, tokenSymbol, processor, circuitId, awarder, verifier, policyHash, policy };
+  return { chainId, blockNumber, blockHash, token, tokenSymbol, processor, circuitId, ...roles, policyHash, policy };
 }
