@@ -2,7 +2,10 @@ const $ = (id) => document.getElementById(id);
 const form = $("job-form");
 const submit = $("submit");
 const fields = $("job-fields");
-const initialTimeline = $("timeline").innerHTML;
+const requestInput = $("request");
+let routePending = false;
+let proposal;
+let routeDetails = {};
 let currentJob;
 let viewVersion = 0;
 let historyVersion;
@@ -13,24 +16,24 @@ let reconnecting = false;
 let pollTimer;
 let toastTimer;
 let posting = false;
-let restoringJob = false;
-let availabilityByTask = {};
 let definitions = new Map();
-let checklistDefaults = [];
-let renderedTask;
 let reviewPending = false;
 let reviewContext;
-const drafts = new Map();
 
 const phases = {
-  matching: ["Finding solvers", "active", 0],
-  awarded: ["Awarded", "active", 1],
+  matching: ["Finding an agent", "active", 0],
+  awarded: ["In progress", "active", 1],
   verifying: ["Verifying", "active", 2],
   awaiting_review: ["Needs your review", "warning", 2],
   paid: ["Paid", "success", 4],
   refunded: ["Refunded", "warning", 4],
   no_match: ["No match", "warning", 0],
   interrupted: ["Interrupted", "warning", -1],
+};
+const progressCopy = {
+  matching: "We’re comparing offers.",
+  verifying: "Checking your acceptance rule.",
+  awaiting_review: "Check the delivered work before releasing the fee.",
 };
 const priorities = { balanced: "Balanced", lowest_fee: "Favor lower fees", fastest: "Favor faster delivery" };
 const invoiceTask = "invoice.reconcile";
@@ -52,10 +55,13 @@ const abbreviate = (hex) => hex.slice(0, 10) + "…" + hex.slice(-7);
 const address = (label, hex) => '<div><dt>' + escape(label) + '</dt><dd><button type="button" class="address" data-copy="' + escape(hex) + '" aria-label="Copy ' + escape(label) + '">' + escape(abbreviate(hex)) + '</button></dd></div>';
 const value = (label, text) => '<div><dt>' + escape(label) + '</dt><dd>' + escape(text) + '</dd></div>';
 const amount = (number) => "$" + escape(number);
-const setError = (message) => {
-  $("form-error").hidden = !message;
-  $("form-error").textContent = message ?? "";
+const setError = (message, id = "form-error") => {
+  $(id).hidden = !message;
+  $(id).textContent = message ?? "";
 };
+const post = (body) => ({
+  method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+});
 
 async function api(path, options) {
   const response = await fetch(path, options);
@@ -158,39 +164,36 @@ function clearJobView() {
   currentJob = undefined;
   lastRender = undefined;
   reviewContext = undefined;
-  restoringJob = false;
   reconnecting = false;
-  $("timeline").innerHTML = initialTimeline;
-  $("activity-kind").textContent = "Matching, verification, and settlement";
-  $("job-state").textContent = "Ready";
-  $("job-state").className = "state";
-  for (const id of ["outcome", "review-panel", "receipt-actions", "review-error"]) $(id).hidden = true;
-  setFormBusy(false, "Submit intent ");
+  showView("compose");
   renderHistory();
 }
 
 function setFormBusy(busy, buttonLabel) {
   fields.disabled = busy;
-  submit.disabled = busy;
-  for (const button of $("category-list").querySelectorAll("button")) button.disabled = busy;
   submit.firstChild.textContent = buttonLabel;
 }
 
-function openJob(id, restore = false) {
+function openJob(id) {
   const version = ++viewVersion;
   currentJob = id;
   lastRender = undefined;
-  restoringJob = restore;
+  reviewContext = undefined;
   jobStorage.setItem(activeJobKey(), id);
-  setFormBusy(true, "Loading job… ");
+  showView("job-view");
+  $("job-history").open = false;
+  $("routing-details").open = false;
+  $("routing-details").hidden = true;
   $("review-panel").hidden = true;
   $("outcome").hidden = true;
+  $("delivery").hidden = true;
   $("receipt-actions").hidden = true;
   $("review-error").hidden = true;
+  setError(undefined, "activity-error");
   $("activity-kind").textContent = "Fetching job details";
+  $("activity-title").textContent = "Job details";
   $("job-state").textContent = "Loading";
   $("job-state").className = "state active";
-  $("timeline").innerHTML = initialTimeline;
   reconnecting = false;
   renderHistory();
   return poll(id, version);
@@ -202,80 +205,127 @@ function step(number, title, text, status, extra = "") {
     '</span><div><strong>' + title + '</strong><p>' + text + '</p>' + extra + '</div></li>';
 }
 
-function showAvailability(count) {
-  const label = $("availability");
-  label.parentElement.classList.toggle("empty", !count);
-  const custom = definitions.get($("capability").value)?.input === "brief";
-  const text = count === undefined ? "Availability unavailable" : custom ?
-    (count === 0 ? "No registered specialists" : count + (count === 1 ? " registered specialist" : " registered specialists")) :
-    count === 0 ? "No solvers available" : count + (count === 1 ? " solver available" : " solvers available");
-  if (label.textContent !== text) label.textContent = text;
+const examples = {
+  schedule: "Find a 30-minute meeting slot for us.\nFirst: 09:00–10:55, 13:00–15:00\nSecond: 10:30–11:20, 13:30–14:30",
+  extract: "Extract the project, release, and owner into JSON.\nProject: Nightwatch\nRelease: 2.4\nOwner: Platform",
+  draft: "Draft a customer update.\nAudience: Beta customers\nTopic: Release 2.4 is available on Tuesday.\nNext step: Reply with feedback by Friday.",
+};
+
+function showView(id) {
+  for (const view of ["compose", "clarification", "confirmation", "job-view"]) $(view).hidden = view !== id;
 }
 
-function updateTask() {
-  const capability = $("capability").value;
-  const definition = definitions.get(capability);
-  if (!definition) return;
-  $("invoice-input").hidden = capability !== invoiceTask;
-  $("payment-scenario").hidden = capability !== invoiceTask;
-  $("extract-input").hidden = capability !== extractTask;
-  $("expression-input").hidden = capability !== expressionTask;
-  $("catalog-input").hidden = definition.input === "existing";
-  $("criteria-input").hidden = definition.acceptance !== "review";
-  $("task-description").textContent = definition.description;
-  $("acceptance-rule").textContent = definition.rule;
-  if (renderedTask !== capability) {
-    if (renderedTask) drafts.set(renderedTask, {
-      source: $("task-source").value, criteria: $("criteria").value,
-    });
-    const isBrief = definition.input === "brief";
-    $("source-label").textContent = isBrief ? "What should the specialist deliver?" : "Task inputs";
-    $("source-hint").textContent = isBrief ?
-      "Describe the outcome and constraints. The local custom worker bids on the exact brief and checklist it was given." :
-      "Edit the sample inputs in JSON. Use sample data when testing.";
-    const draft = drafts.get(capability);
-    $("task-source").value = draft?.source ?? (definition.sample ? JSON.stringify(definition.sample, null, 2) : "");
-    $("criteria").value = draft?.criteria ?? (definition.acceptance === "review" ? checklistDefaults.join("\n") : "");
-    renderedTask = capability;
+function resetRequest() {
+  proposal = undefined;
+  routeDetails = {};
+  $("request-form").reset();
+  form.reset();
+  $("selection").closest("details").open = false;
+  setError(undefined, "request-error");
+  setError();
+}
+
+function showQuestions(title, message, questions) {
+  $("clarification-title").textContent = title;
+  $("clarification-message").textContent = message ?? "";
+  $("clarification-message").hidden = !message;
+  const container = $("detail-fields");
+  container.replaceChildren();
+  for (const { id, label, hint, multiline, value } of questions) {
+    const control = document.createElement(multiline ? "textarea" : "input");
+    control.name = id;
+    control.value = value;
+    control.required = true;
+    control.maxLength = 5500;
+    if (multiline) control.rows = 4;
+    const group = document.createElement("label");
+    group.className = "task-control";
+    const name = document.createElement("span");
+    name.textContent = label;
+    group.append(name, control);
+    if (hint) {
+      const note = document.createElement("small");
+      note.className = "input-hint";
+      note.id = "detail-hint-" + container.childElementCount;
+      note.textContent = hint;
+      control.setAttribute("aria-describedby", note.id);
+      group.append(note);
+    }
+    container.append(group);
   }
-  showAvailability(availabilityByTask[capability]);
+  setError(undefined, "details-error");
+  $("details-form").hidden = !questions.length;
+  showView("clarification");
+  $("clarification-title").focus();
 }
 
-function workFromForm(terms) {
-  const capability = terms.get("capability");
-  if (capability === invoiceTask) return { capability, scenario: terms.get("scenario") };
-  if (capability === extractTask) return { capability, document: terms.get("document") };
-  if (capability !== expressionTask) {
-    const definition = definitions.get(capability);
-    const source = String(terms.get("taskSource") ?? "").trim();
-    if (!source) throw new Error("Enter the task inputs or a brief.");
-    if (definition.input === "template") {
-      try { JSON.parse(source); } catch { throw new Error("Enter valid JSON for this task's inputs."); }
+async function prepareRequest(button, errorId) {
+  if (routePending) return;
+  routePending = true;
+  button.disabled = true;
+  requestInput.readOnly = true;
+  const oldLabel = button.firstChild.textContent;
+  button.firstChild.textContent = "Checking your request… ";
+  setError(undefined, errorId);
+  const outcome = requestInput.value.trim();
+  try {
+    const route = await api("/api/route", post({ outcome, details: routeDetails }));
+    if (route.status === "unresolved") {
+      setError(route.message, errorId);
+      return;
     }
-    if (definition.acceptance !== "review") return { capability, source };
-    const checklist = String(terms.get("criteria") ?? "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-    if (!checklist.length || checklist.length > 8 || checklist.some((line) => line.length > 80)) {
-      throw new Error("Add 1–8 acceptance criteria, up to 80 characters per line.");
+    if (route.status === "unavailable") {
+      showQuestions("No agents available", route.title + " needs a connected agent. Edit your request or try again later.", []);
+      return;
     }
-    return { capability, source, checklist };
+    if (route.status === "clarify") {
+      showQuestions(route.title, route.message, route.fields);
+      return;
+    }
+
+    proposal = route;
+    $("plan-title").textContent = route.title;
+    $("plan-request").textContent = route.work.capability.startsWith("commission.") ? outcome : outcome.split(/\r?\n/, 1)[0];
+    $("plan-inputs").hidden = !route.inputs.length;
+    $("plan-inputs").innerHTML = route.inputs.map((input) => value(input.label, input.value)).join("");
+    $("edit-details").hidden = !route.fields.length;
+    $("acceptance-rule").textContent = route.rule;
+    $("availability").textContent = route.agents === 1 ? "1 connected agent supports this task." :
+      route.agents + " connected agents support this task.";
+    const checklist = route.work.checklist;
+    $("criteria-input").hidden = !checklist;
+    $("criteria").required = Boolean(checklist);
+    if (checklist && !$("criteria").value) $("criteria").value = checklist.join("\n");
+    setError();
+    showView("confirmation");
+    $("confirmation-title").focus();
+  } catch (error) {
+    setError(error.message, errorId);
+  } finally {
+    requestInput.readOnly = false;
+    button.firstChild.textContent = oldLabel;
+    button.disabled = false;
+    routePending = false;
   }
-  const brief = String(terms.get("brief")).trim();
-  const lines = String(terms.get("cases")).trim().split(/\r?\n/);
-  if (!brief || lines.length < 2 || lines.length > 12) throw new Error("Add a brief and 2–12 test cases.");
-  const cases = lines.map((line) => {
-    const match = /^\s*(-?\d+)\s*,\s*(-?\d+)\s*$/.exec(line);
-    if (!match) throw new Error("Enter an input and expected integer on each line, separated by a comma.");
-    const [input, expected] = match.slice(1).map(Number);
-    if ([input, expected].some((value) => !Number.isSafeInteger(value) || Math.abs(value) > 1000000)) {
-      throw new Error("Use test values between −1,000,000 and 1,000,000.");
-    }
-    return { input, expected };
-  });
-  if (new Set(cases.map(({ input }) => input)).size !== cases.length) throw new Error("Use each input only once.");
-  return { capability: expressionTask, brief, cases };
 }
 
-$("capability").addEventListener("change", () => { setError(); updateTask(); });
+$("request-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  void prepareRequest($("interpret"), "request-error");
+});
+
+$("details-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (routePending) return;
+  routeDetails = { ...routeDetails, ...Object.fromEntries(new FormData(event.currentTarget)) };
+  void prepareRequest($("review-details"), "details-error");
+});
+
+requestInput.addEventListener("input", () => {
+  routeDetails = {};
+  $("criteria").value = "";
+  setError(undefined, "request-error");
+});
 
 function showArtifact({ artifact, checks }) {
   if (artifact.kind === "report") {
@@ -313,7 +363,9 @@ function render(job) {
   if (state.textContent !== label) $("announcement").textContent = label;
   state.textContent = label;
   state.className = "state " + tone;
-  $("activity-kind").textContent = definitions.get(job.capability)?.title ?? job.capability;
+  $("activity-title").textContent = definitions.get(job.capability)?.title ?? "Delegated task";
+  $("activity-kind").textContent = job.status === "awarded" && job.winner ?
+    job.winner.name + " is working on your task." : progressCopy[job.status] ?? "";
 
   const replies = job.responses === 1 ? "1 bid received" : job.responses + " bids received";
   const bids = job.bids.length ? '<div class="bid-list">' + job.bids.map((bid) => {
@@ -345,6 +397,11 @@ function render(job) {
     checks.filter((check) => check.passed).length + " of " + checks.length +
     (job.capability === extractTask ? " fields matched the source." : job.capability === expressionTask ? " tests passed." : " checks passed.");
   const output = checks && (job.settlement || job.status === "awaiting_review") ? showArtifact(job.evidence) : "";
+  const delivery = output || (isInvoice && job.evidence ?
+    '<dl class="work-output">' + value("Expected amount", amount(job.invoice.expected)) +
+      value("Observed amount", amount(job.evidence.actual)) + '</dl>' : "");
+  $("delivery").hidden = !delivery;
+  $("deliverable").innerHTML = delivery;
   const settlementText = job.settlement ? (job.policyEvaluated === true ? "Circuit accepted the submitted result." :
     job.policyEvaluated === false ? "Circuit rejected the submitted result." : "Escrow returned the budget.") :
     "The circuit decision determines payout or refund.";
@@ -354,10 +411,11 @@ function render(job) {
   const failureStep = job.award ? 2 : job.responses ? 1 : 0;
   const stepStatus = (index) => completed[index] ? "done" :
     stopped && index === failureStep ? "stopped" : stage === index ? "active" : "";
+  $("routing-details").hidden = false;
   $("timeline").innerHTML =
-    step(1, "Find available solvers", matchText, stepStatus(0), bids) +
-    step(2, "Award the job", awardText, stepStatus(1), job.winner ? weights : "") +
-    step(3, job.buyerReview ? "Buyer review" : "Verify the result", verifyText, stepStatus(2), output) +
+    step(1, "Find eligible agents", matchText, stepStatus(0), bids) +
+    step(2, "Select an agent", awardText, stepStatus(1), job.winner ? weights : "") +
+    step(3, job.buyerReview ? "Buyer review" : "Verify the result", verifyText, stepStatus(2)) +
     step(4, "Settle escrow", settlementText, stepStatus(3));
 
   const outcome = $("outcome");
@@ -421,9 +479,6 @@ function render(job) {
       $("review-error").hidden = true;
     }
   }
-  const busy = activeStatuses.includes(job.status);
-  setFormBusy(busy, job.status === "interrupted" ? "Escrow awaiting refund " :
-    job.status === "awaiting_review" ? "Awaiting your review " : busy ? "Intent submitted " : "Submit another intent ");
 }
 
 async function poll(id, version) {
@@ -443,18 +498,9 @@ async function poll(id, version) {
         }
       }
     }
-    if (restoringJob) {
-      $("capability").value = job.capability;
-      updateTask();
-      if (reviewContext?.id === id) {
-        $("task-source").value = reviewContext.source;
-        $("criteria").value = reviewContext.checklist.join("\n");
-      }
-      restoringJob = false;
-    }
     if (reconnecting) {
       reconnecting = false;
-      setError();
+      setError(undefined, "activity-error");
     }
     render(job);
     if (activeStatuses.includes(job.status)) {
@@ -467,25 +513,29 @@ async function poll(id, version) {
       jobStorage.removeItem(reviewKeyName(id));
       jobStorage.removeItem(historyPrefix() + id);
       clearJobView();
-      setError("This job is unavailable. The local chain may have been restarted.");
+      setError("This job is unavailable. The local chain may have been restarted.", "request-error");
+      requestInput.focus();
       return;
     }
     reconnecting = true;
-    setError("Reconnecting to the same job…");
+    setError("Reconnecting to the same job…", "activity-error");
     pollTimer = setTimeout(() => void poll(id, version), 1200);
   }
 }
 
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
-  if (posting || fields.disabled) return;
+  if (posting || fields.disabled || !proposal) return;
   const terms = new FormData(form);
-  let work;
-  try {
-    work = workFromForm(terms);
-  } catch (error) {
-    setError(error.message);
-    return;
+  let work = proposal.work;
+  if (work.checklist) {
+    const checklist = String(terms.get("criteria")).split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    if (!checklist.length || checklist.length > 8 || checklist.some((line) => line.length > 80)) {
+      setError("Add 1–8 acceptance criteria, up to 80 characters per line.");
+      $("criteria").focus();
+      return;
+    }
+    work = { ...work, checklist };
   }
   const rawFee = String(terms.get("maxFee")).trim();
   if (!/^\d{1,2}(?:\.\d{1,2})?$/.test(rawFee) || Number(rawFee) === 0) {
@@ -499,21 +549,18 @@ form.addEventListener("submit", async (event) => {
   setFormBusy(true, "Funding escrow… ");
   setError();
   try {
-    const { id, reviewKey } = await api("/api/intents", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        work, maxFee, minutes: Number(terms.get("minutes")), selection: terms.get("selection"),
-      }),
-    });
+    const { id, reviewKey } = await api("/api/intents", post({
+      work, maxFee, minutes: Number(terms.get("minutes")), selection: terms.get("selection"),
+    }));
     if (reviewKey) jobStorage.setItem(reviewKeyName(id), reviewKey);
     rememberJob({ id, capability: work.capability, openedAt: Date.now(), status: "matching" });
+    resetRequest();
     await openJob(id);
     $("activity-title").focus();
   } catch (error) {
     setError(error.message);
-    setFormBusy(false, "Submit intent ");
   } finally {
+    setFormBusy(false, "Delegate task ");
     posting = false;
   }
 });
@@ -521,22 +568,28 @@ form.addEventListener("submit", async (event) => {
 document.addEventListener("click", async (event) => {
   const target = event.target.closest("button");
   if (!target) return;
-  if (target.id === "new-intent" && !posting && !reviewPending) {
-    if (jobStorage.getItem(activeJobKey()) === currentJob) jobStorage.removeItem(activeJobKey());
-    clearJobView();
-    setError();
-    $("capability").focus();
+  if (target.dataset.example && !routePending) {
+    requestInput.value = examples[target.dataset.example];
+    requestInput.dispatchEvent(new Event("input"));
+    requestInput.focus();
   }
-  if (target.dataset.job && !posting && !reviewPending && target.dataset.job !== currentJob) {
-    setError();
+  if (target.hasAttribute("data-edit") && !posting && !routePending) {
+    showView("compose");
+    requestInput.focus();
+  }
+  if (target.id === "edit-details" && proposal && !posting) {
+    showQuestions(proposal.title, "Update the details for this task.", proposal.fields);
+  }
+  if (target.id === "new-intent" && !posting && !reviewPending && !routePending) {
+    if (jobStorage.getItem(activeJobKey()) === currentJob) jobStorage.removeItem(activeJobKey());
+    resetRequest();
+    clearJobView();
+    $("job-history").open = false;
+    requestInput.focus();
+  }
+  if (target.dataset.job && !posting && !reviewPending && !routePending && target.dataset.job !== currentJob) {
     await openJob(target.dataset.job);
     $("activity-title").focus();
-  }
-  if (target.dataset.category && !fields.disabled) {
-    $("capability").value = target.dataset.category;
-    setError();
-    updateTask();
-    $("capability").focus();
   }
   if (target.dataset.review && currentJob && !reviewPending) {
     const id = currentJob;
@@ -584,7 +637,7 @@ document.addEventListener("click", async (event) => {
       if (currentJob === id) render(job);
       else { rememberJob(job); renderHistory(); }
     } catch (error) {
-      setError(error.message);
+      setError(error.message, "activity-error");
       target.disabled = false;
     }
   }
@@ -598,54 +651,11 @@ try {
     jobStorage = localStorage;
     storagePrefix += config.sessionId + ".";
   }
-  availabilityByTask = config.availability;
-  definitions = new Map(config.catalog.map((definition) => [definition.id, definition]));
-  checklistDefaults = config.defaultChecklist;
-  const choices = $("capability");
-  choices.replaceChildren();
-  for (const category of config.categories) {
-    const tasks = config.catalog.filter(({ category: id }) => id === category.id);
-    const group = document.createElement("optgroup");
-    group.label = category.label;
-    for (const task of tasks) group.append(new Option(
-      task.input === "brief" ? "Custom brief · " + category.label : task.title, task.id,
-    ));
-    choices.append(group);
-    const item = document.createElement("li");
-    const title = document.createElement("strong");
-    title.textContent = category.label;
-    const examples = document.createElement("span");
-    examples.textContent = category.examples;
-    const actions = document.createElement("div");
-    actions.className = "category-actions";
-    for (const task of tasks) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.dataset.category = task.id;
-      button.textContent = task.input === "brief" ? "Custom brief" : "Try sample";
-      button.setAttribute("aria-label", button.textContent + " for " + category.label);
-      actions.append(button);
-    }
-    item.append(title, examples, actions);
-    $("category-list").append(item);
-  }
-  $("category-count").textContent = config.categories.length + " categories";
-  choices.value = invoiceTask;
-  $("document").value = config.samples[extractTask];
-  $("brief").value = config.samples[expressionTask].brief;
-  $("cases").value = config.samples[expressionTask].cases.map(({ input, expected }) => input + ", " + expected).join("\n");
-  updateTask();
-  setInterval(() => {
-    if (document.hidden) return;
-    void refreshHistory();
-    void api("/api/catalog").then((latest) => {
-      availabilityByTask = latest.availability;
-      showAvailability(availabilityByTask[$("capability").value]);
-    }, () => showAvailability());
-  }, 2500);
-  $("invoice-ref").textContent = config.invoice.reference;
-  $("invoice-vendor").textContent = config.invoice.vendor;
-  $("invoice-value").textContent = "$" + config.invoice.expected;
+  const categoryLabels = new Map(config.categories.map(({ id, label }) => [id, label]));
+  definitions = new Map(config.catalog.map((definition) => [
+    definition.id, definition.input === "brief" ? { title: categoryLabels.get(definition.category) } : definition,
+  ]));
+  setInterval(() => void refreshHistory(), 2500);
   const onFork = config.processorSource === "xlayer-fork";
   $("environment-label").textContent = onFork ? "X Layer local fork" : config.savesOnShutdown ? "Saved local session" : "Local demo";
   $("network-chain").textContent = onFork ? "X Layer fork · TapeOut" : "Chain " + config.chainId + " · TAP-02";
@@ -655,16 +665,15 @@ try {
     (config.publication ? address("Fork circuit publication", config.publication) : "") +
     value("Circuit", "#" + config.circuitId + " · " + config.gates + " NAND gates") +
     address("Netlist hash", config.netlistHash);
-  submit.disabled = false;
+  $("interpret").disabled = false;
   renderHistory();
   const saved = jobStorage.getItem(activeJobKey());
   if (saved) {
     const previousKey = jobStorage.getItem("agent-intents.review-key");
     if (previousKey && !savedReviewKey(saved)) jobStorage.setItem(reviewKeyName(saved), previousKey);
     if (previousKey) jobStorage.removeItem("agent-intents.review-key");
-    if (jobId.test(saved)) void openJob(saved, true);
+    if (jobId.test(saved)) void openJob(saved);
   }
 } catch (error) {
-  setError(error.message);
-  showAvailability();
+  setError(error.message, "request-error");
 }

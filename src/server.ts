@@ -16,6 +16,7 @@ import { selectionModes } from "./selection.ts";
 import { extractCapability, expressionCapability, invoice, invoiceCapability, sampleWork, scenarioSchema, validWork, workRequestSchema } from "./work.ts";
 import { catalog, categoryList, defaultChecklist, demoCapabilities } from "./catalog.ts";
 import { openSession } from "./session.ts";
+import { interpretIntent, routeRequestSchema } from "./routing.ts";
 
 const requestSchema = z.object({
   scenario: scenarioSchema.optional(),
@@ -116,6 +117,11 @@ export async function startApplication({ port = 4176, bidWindowMs = 3000, xlayer
           samples: sampleWork, availability: exchange.availability,
           categories: categoryList, catalog, defaultChecklist, savesOnShutdown: Boolean(session), sessionId: session?.id,
         });
+      }
+      if (method === "POST" && path === "/api/route") {
+        const input = routeRequestSchema.safeParse(await readJson(request).catch(() => undefined));
+        if (!input.success) return json(response, 400, { error: "Enter a request of up to 5,500 characters." });
+        return json(response, 200, interpretIntent(input.data, exchange.availability));
       }
       if (method === "POST" && path === "/api/solvers") {
         const registration = leaseSchema.safeParse(await readJson(request).catch(() => undefined));

@@ -10,6 +10,16 @@ async function submit(scenario: string, maxFee = "5.00", selection?: string) {
   return submitJob({ scenario, maxFee, selection, minutes: 3 });
 }
 
+async function interpret(outcome: string, details?: Record<string, string>) {
+  const response = await fetch(app.url + "/api/route", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ outcome, details }),
+  });
+  assert.equal(response.status, 200);
+  return response.json();
+}
+
 async function submitJob(terms: object) {
   const response = await fetch(app.url + "/api/intents", {
     method: "POST",
@@ -37,9 +47,16 @@ test("a buyer posts one job, three solvers bid, and the contract pays only the c
   assert.match(result.settlement.transaction, /^0x[\da-f]{64}$/i);
 });
 
-test("document extraction buys a verified JSON result from only solvers that advertised it", async () => {
+test("an extraction request asks for the source and reaches only the agents that can deliver it", async () => {
+  const outcome = "Extract the project, release, and owner into JSON.";
+  const missing = await interpret(outcome);
+  assert.equal(missing.status, "clarify");
+  assert.equal(missing.fields[0].id, "document");
+  assert.equal(missing.work, undefined);
+  const plan = await interpret(outcome, { document: "Project: Beacon\nRelease: 5.1\nOwner: Operations" });
+  assert.equal(plan.status, "ready");
   const job = await submitJob({
-    work: { capability: "data.extract.json", document: "Project: Beacon\nRelease: 5.1\nOwner: Operations" },
+    work: plan.work,
     maxFee: "5.00", minutes: 3,
   });
   assert.equal(job.status, "paid");
@@ -49,6 +66,26 @@ test("document extraction buys a verified JSON result from only solvers that adv
   assert.deepEqual(job.evidence.artifact, { kind: "fields", fields: { project: "Beacon", release: "5.1", owner: "Operations" } });
   assert.equal(job.evidence.checks.every((check: { passed: boolean }) => check.passed), true);
   assert.match(job.specHash, /^0x[\da-f]{64}$/);
+});
+
+test("a request that needs an unregistered specialist has no dispatchable proposal", async () => {
+  const route = await interpret("Translate the release notes into Spanish.");
+  assert.equal(route.status, "unavailable");
+  assert.equal(route.work, undefined);
+});
+
+test("meeting requests ask for availability without dropping constraints the local template cannot handle", async () => {
+  const route = await interpret("Can you schedule a 30-minute meeting for our team?");
+  assert.equal(route.status, "clarify");
+  assert.deepEqual(route.fields.map(({ id }: { id: string }) => id), ["first", "second"]);
+
+  const constrained = await interpret("Find a 30-minute meeting slot after noon.");
+  assert.equal(constrained.status, "unavailable");
+  assert.equal(constrained.work, undefined);
+
+  const extra = await interpret("Draft a customer update.\nAudience: Customers\nTopic: Launch\nNext step: Reply\nConstraint: Write in Spanish.");
+  assert.equal(extra.status, "unavailable");
+  assert.equal(extra.work, undefined);
 });
 
 test("a code solver delivers a bounded expression for the buyer's own test cases", async () => {

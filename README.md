@@ -1,6 +1,6 @@
 # Agent Intents
 
-Agent Intents finds a capable solver for a signed job, ranks offers within the buyer's budget and deadline, and settles escrow when the submitted result satisfies the acceptance rule.
+Describe the outcome you want. Agent Intents interprets the request, asks for missing details, and delegates the confirmed task to an eligible connected agent. It ranks offers within your budget and deadline and settles escrow against the acceptance rule.
 
 | Job | Solver delivers | Acceptance rule |
 | --- | --- | --- |
@@ -21,11 +21,13 @@ npm run dev
 
 Open [the workspace](http://127.0.0.1:4176). The app starts a fresh local Anvil chain and deploys its own dUSD token, TAP-02 evaluator, and escrow. The demo uses test funds and disposable local accounts.
 
-- **Exact amount** with a $5.00 max fee and a three-minute deadline. Three separate solver processes submit signed bids. **Balanced** selects Ledger Scout at $2.40. The circuit accepts the transfer, so the contract pays the solver and returns $2.60. Try **Favor lower fees** to select Chain Indexer at $1.60 or **Favor faster delivery** to select Receipt Atlas at $3.10 on a fresh run.
-- **Short payment** with a $5.00 max fee. The $117.50 transfer fails the $125.00 invoice rule. The buyer receives the whole $5.00 back.
+- **“Check the exact sample payment”** with a $5.00 max fee and a three-minute deadline. Three separate solver processes submit signed bids. **Balanced** selects Ledger Scout at $2.40. The circuit accepts the transfer, so the contract pays the solver and returns $2.60. Try **Favor lower fees** to select Chain Indexer at $1.60 or **Favor faster delivery** to select Receipt Atlas at $3.10 on a fresh run.
+- **“Check the short sample payment”** with a $5.00 max fee. The $117.50 transfer fails the $125.00 invoice rule. The buyer receives the whole $5.00 back.
 - **No eligible bid** with a $1.00 max fee. Matching closes and the buyer receives the whole $1.00 back.
 
-Change **What should the agent do?** or open **Browse work categories** to try another outcome. For a quick comparison, run the meeting-slot template and the storyboard template. The slot settles after a deterministic check. The storyboard waits for the buyer to approve or decline the deliverable against the signed checklist.
+Start with **What do you need done?** and choose **Review request** to see the interpreted task and confirm its terms. For a quick comparison, try the meeting time and customer update examples. The meeting time settles after an automatic check. The draft waits for you to approve or decline it against the signed checklist.
+
+The demo recognizes English request patterns across the 12 categories. Each route requires a connected agent with a matching capability. A live registration indicates capability coverage. The agent still has to submit an eligible offer before it can win the job.
 
 The sample expression solvers fit constant and linear formulas and scaled absolute values or squares. The buyer's signed test cases determine acceptance.
 
@@ -41,7 +43,7 @@ Stop the coordinator normally with Ctrl+C and use the same command to reopen it.
 
 Once the browser receives the job receipt, the same browser profile and exact local URL can recover the buyer's last job and review access. Clearing that site's browser data also clears its review access. Session files contain job inputs and local test keys, so keep them outside the repository. The checkpoint is saved on graceful shutdown. After an unexpected termination, recovery starts from the last saved checkpoint. A stale `session.lock` can be removed after confirming the previous coordinator has stopped. Saved sessions use the offline local chain.
 
-Use **Your jobs** to reopen an intent submitted from this browser. **New intent** opens the form while earlier auctions and reviews continue. The job list refreshes open statuses while expanded.
+Use **Your jobs** to reopen an intent submitted from this browser. **New request** opens the form while earlier auctions and reviews continue. The job list refreshes open statuses while expanded.
 
 ## How matching works
 

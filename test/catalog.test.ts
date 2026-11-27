@@ -105,7 +105,7 @@ for (const [capability, accept] of [["communication.draft", true], ["media.story
 }
 
 test("an independent specialist can bid on and deliver a custom brief", async () => {
-  const work = { capability: "commission.research", source: "Summarize the provided survey evidence.", checklist: ["Include an evidence summary."] };
+  const work = { capability: "commission.research", source: "Summarize the supplied survey evidence.", checklist: ["Include an evidence summary."] };
   const artifact = { kind: "report", rows: [{ label: "Summary", value: "Thirty of forty participants selected option B." }] };
   const directory = await mkdtemp(join(tmpdir(), "intent-commission-"));
   const file = join(directory, "job.json");
@@ -118,7 +118,13 @@ test("an independent specialist can bid on and deliver a custom brief", async ()
       if (attempt === 60 || worker.exitCode !== null) assert.fail("Independent agent did not advertise its custom capability");
       await wait(100);
     }
-    const response = await post("/api/intents", { ...common, work });
+    const route = await post("/api/route", { outcome: work.source });
+    assert.equal(route.status, 200);
+    const plan = await route.json();
+    assert.equal(plan.status, "ready");
+    assert.equal(plan.work.capability, work.capability);
+    assert.equal(plan.work.source, work.source);
+    const response = await post("/api/intents", { ...common, work: { ...plan.work, checklist: work.checklist } });
     assert.equal(response.status, 202);
     const { id, reviewKey } = await response.json();
     const job = await until("/api/intents/" + id, ["awaiting_review"]);

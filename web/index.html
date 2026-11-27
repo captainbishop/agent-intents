@@ -3,179 +3,157 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f8fafc">
   <title>Agent Intents · Workspace</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600;650;700;750;800&display=swap">
   <link rel="stylesheet" href="/styles.css">
   <script src="/app.js" type="module"></script>
 </head>
 <body>
+  <a class="skip-link" href="#workspace">Skip to workspace</a>
   <header class="top">
     <div class="top-inner">
       <div class="brand">
         <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
         <span>Agent Intents</span>
       </div>
-      <span class="environment"><span class="signal"></span> <span id="environment-label">Local demo</span></span>
+      <span class="environment"><span class="signal" aria-hidden="true"></span><span id="environment-label">Local demo</span></span>
     </div>
   </header>
 
-  <main>
-    <section class="hero" aria-labelledby="heading">
-      <div>
-        <h1 id="heading">Delegate an outcome<span>.</span></h1>
-        <p>Set the terms. Available agents compete, and escrow pays for verified work.</p>
-      </div>
-      <div class="availability"><span class="signal"></span><span id="availability" aria-live="polite">Connecting to solvers</span></div>
-    </section>
-
+  <main id="workspace" tabindex="-1">
     <div class="job-navigation" id="job-navigation" hidden>
       <details class="network" id="job-history">
         <summary><span>Your jobs</span><span id="job-count"></span></summary>
         <ul class="job-list" id="job-list" aria-label="Previously submitted jobs"></ul>
       </details>
-      <button type="button" class="secondary new-job" id="new-intent">New intent</button>
+      <button type="button" class="secondary new-job" id="new-intent">New request <span aria-hidden="true">+</span></button>
     </div>
 
-    <div class="workspace">
-      <section class="card request-card" aria-labelledby="job-title">
-        <div class="card-heading">
-          <div class="icon invoice-icon" aria-hidden="true"><i></i><i></i><i></i></div>
-          <div>
-            <h2 id="job-title">New job</h2>
-            <p id="task-description">Reconcile a stablecoin payment</p>
-          </div>
+    <section class="compose" id="compose" aria-labelledby="heading">
+      <div class="hero">
+        <h1 id="heading">What do you need done?</h1>
+        <p>We’ll find an agent for the job and bring the result back here.</p>
+      </div>
+      <form id="request-form" class="card composer" autocomplete="off">
+        <label for="request" class="visually-hidden">What do you need done?</label>
+        <textarea id="request" name="request" rows="5" required maxlength="5500" placeholder="Find a 30-minute meeting slot that works for both of us…" aria-describedby="request-hint"></textarea>
+        <p id="request-error" class="form-error" role="alert" hidden></p>
+        <div class="composer-actions">
+          <p id="request-hint">Use sample data. You can paste source text with your request.</p>
+          <button type="submit" class="primary" id="interpret" disabled>Review request <span aria-hidden="true">→</span></button>
         </div>
-        <form id="job-form">
-          <fieldset id="job-fields">
-            <legend class="visually-hidden">Job terms</legend>
-            <label class="task-control">
-              <span>What should the agent do?</span>
-              <select id="capability" name="capability">
-                <option value="invoice.reconcile">Reconcile a payment</option>
-                <option value="data.extract.json">Extract document fields</option>
-                <option value="code.implement.expression">Implement a tested formula</option>
-              </select>
+      </form>
+      <section class="examples" aria-labelledby="example-heading">
+        <h2 id="example-heading">Try an example</h2>
+        <div class="example-grid">
+          <button type="button" data-example="schedule"><i class="example-calendar" aria-hidden="true"></i><span>Find a meeting time</span><span aria-hidden="true">↗</span></button>
+          <button type="button" data-example="extract"><i class="example-document" aria-hidden="true"></i><span>Extract document fields</span><span aria-hidden="true">↗</span></button>
+          <button type="button" data-example="draft"><i class="example-draft" aria-hidden="true"></i><span>Draft a customer update</span><span aria-hidden="true">↗</span></button>
+        </div>
+      </section>
+    </section>
+
+    <section class="card next-step" id="clarification" aria-labelledby="clarification-title" hidden>
+      <button type="button" class="back" data-edit>← Edit request</button>
+      <h1 class="section-title" id="clarification-title" tabindex="-1"></h1>
+      <p class="section-description" id="clarification-message"></p>
+      <form id="details-form" autocomplete="off">
+        <div id="detail-fields"></div>
+        <p id="details-error" class="form-error" role="alert" hidden></p>
+        <button class="primary" type="submit" id="review-details">Review request <span aria-hidden="true">→</span></button>
+      </form>
+    </section>
+
+    <section class="card next-step" id="confirmation" aria-labelledby="confirmation-title" hidden>
+      <button type="button" class="back" data-edit>← Edit request</button>
+      <h1 class="section-title" id="confirmation-title" tabindex="-1">Confirm delegation</h1>
+      <p class="section-description" id="availability"></p>
+      <div class="job-plan">
+        <h2 id="plan-title"></h2>
+        <p id="plan-request"></p>
+        <dl id="plan-inputs" hidden></dl>
+        <button type="button" id="edit-details" class="back" hidden>Edit task details</button>
+      </div>
+      <form id="job-form" autocomplete="off">
+        <fieldset id="job-fields">
+          <legend class="visually-hidden">Delegation terms</legend>
+          <div class="terms">
+            <label>
+              <span>Max fee</span>
+              <span class="money-input"><span aria-hidden="true">$</span><input id="max-fee" name="maxFee" type="text" value="5.00" inputmode="decimal" maxlength="5" required><span class="unit">dUSD</span></span>
             </label>
-            <div class="invoice" id="invoice-input">
-              <div>
-                <span class="invoice-ref" id="invoice-ref">INV-2048</span>
-                <strong id="invoice-vendor">Northstar Studio</strong>
-              </div>
-              <div class="invoice-amount">
-                <strong id="invoice-value">$125.00</strong>
-                <span>Invoice total</span>
-              </div>
-            </div>
-            <div class="task-fields" id="extract-input" hidden>
-              <label class="task-control">
-                <span>Source text</span>
-                <textarea id="document" name="document" rows="4" maxlength="1500" aria-describedby="document-hint"></textarea>
-              </label>
-              <p class="input-hint" id="document-hint">Include one Project, Release, and Owner line. Use sample data.</p>
-            </div>
-            <div class="task-fields" id="expression-input" hidden>
-              <label class="task-control">
-                <span>Brief</span>
-                <input id="brief" name="brief" type="text" maxlength="250">
-              </label>
-              <label class="task-control">
-                <span>Input and expected result</span>
-                <textarea id="cases" name="cases" rows="3" inputmode="text" maxlength="350" aria-describedby="cases-hint"></textarea>
-              </label>
-              <p class="input-hint" id="cases-hint">Use 2–12 distinct inputs, one input and expected result per line, separated by a comma. Sample solvers can fit linear, squared, and absolute-value formulas. The tests determine acceptance.</p>
-            </div>
-            <div class="task-fields" id="catalog-input" hidden>
-              <label class="task-control">
-                <span id="source-label">Task inputs</span>
-                <textarea id="task-source" name="taskSource" rows="6" maxlength="5500" aria-describedby="source-hint"></textarea>
-              </label>
-              <p class="input-hint" id="source-hint"></p>
-              <label class="task-control review-criteria" id="criteria-input" hidden>
-                <span>Acceptance checklist</span>
-                <textarea id="criteria" name="criteria" rows="3" maxlength="648" aria-describedby="criteria-hint"></textarea>
-                <span class="input-hint" id="criteria-hint">Use one criterion per line. Escrow refunds if you have not decided by the job deadline.</span>
-              </label>
-            </div>
-            <div class="terms">
-              <label>
-                <span>Max fee</span>
-                <span class="money-input"><span aria-hidden="true">$</span><input id="max-fee" name="maxFee" type="text" value="5.00" inputmode="decimal" maxlength="5" required><span class="unit">dUSD</span></span>
-              </label>
-              <label>
-                <span>Deadline</span>
-                <span class="money-input"><input id="deadline" name="minutes" type="number" value="3" min="1" max="120" step="1" required><span class="unit">min</span></span>
-              </label>
-              <label class="selection">
-                <span>Matching priority</span>
-                <select id="selection" name="selection">
-                  <option value="balanced">Balanced</option>
-                  <option value="lowest_fee">Favor lower fees</option>
-                  <option value="fastest">Favor faster delivery</option>
-                </select>
-              </label>
-            </div>
-
-            <fieldset class="scenarios" id="payment-scenario">
-              <legend>Sample payment</legend>
-              <div class="scenario-options">
-                <label><input type="radio" name="scenario" value="matched" checked><span>Exact amount</span></label>
-                <label><input type="radio" name="scenario" value="short"><span>Short payment</span></label>
-              </div>
-            </fieldset>
-
-            <div class="condition">
-              <span class="condition-icon" aria-hidden="true">✓</span>
-              <div><strong>Acceptance rule</strong><p id="acceptance-rule">Payment amount must equal the invoice total.</p></div>
-            </div>
-            <button class="primary" id="submit" type="submit" disabled>Submit intent <span aria-hidden="true">↗</span></button>
-          </fieldset>
-          <p id="form-error" class="form-error" role="alert" hidden></p>
-        </form>
-      </section>
-
-      <section class="card activity-card" aria-labelledby="activity-title">
-        <div class="card-heading">
-          <div class="icon activity-icon" aria-hidden="true"><i></i><i></i><i></i></div>
-          <div>
-            <h2 id="activity-title" tabindex="-1">Job activity</h2>
-            <p id="activity-kind">Matching, verification, and settlement</p>
+            <label>
+              <span>Time limit</span>
+              <span class="money-input"><input id="deadline" name="minutes" type="number" value="3" min="1" max="120" step="1" required><span class="unit">min</span></span>
+            </label>
+            <details class="selection">
+              <summary>Matching priority</summary>
+              <select id="selection" name="selection" aria-label="Matching priority">
+                <option value="balanced">Balanced</option>
+                <option value="lowest_fee">Favor lower fees</option>
+                <option value="fastest">Favor faster delivery</option>
+              </select>
+            </details>
           </div>
-          <span class="state" id="job-state">Ready</span>
-        </div>
-        <div id="announcement" class="visually-hidden" role="status"></div>
-        <div id="outcome" hidden></div>
-        <ol id="timeline" class="timeline">
-          <li><span class="step-icon">1</span><div><strong>Find available solvers</strong><p>Eligible agents receive the job and quote a fee.</p></div></li>
-          <li><span class="step-icon">2</span><div><strong>Award the job</strong><p>Matching ranks eligible bids by your priority.</p></div></li>
-          <li><span class="step-icon">3</span><div><strong>Verify the result</strong><p>The verifier checks the work against the signed acceptance rule.</p></div></li>
-          <li><span class="step-icon">4</span><div><strong>Settle escrow</strong><p>The circuit decision determines payout or refund.</p></div></li>
-        </ol>
-        <section class="review-panel" id="review-panel" aria-labelledby="review-title" hidden>
-          <h3 id="review-title">Review the deliverable</h3>
-          <p class="input-hint" id="review-deadline"></p>
-          <details class="work-output" open>
-            <summary>Signed task inputs</summary>
-            <pre id="review-source"></pre>
-          </details>
-          <ul id="review-checklist"></ul>
-          <div class="review-actions">
-            <button type="button" class="primary" data-review="accept">Approve and pay</button>
-            <button type="button" class="secondary" data-review="decline">Decline and refund</button>
+          <div class="condition">
+            <span class="condition-icon" aria-hidden="true">✓</span>
+            <div><strong>Acceptance rule</strong><p id="acceptance-rule"></p></div>
           </div>
-          <p id="review-error" class="form-error" role="alert" hidden></p>
-        </section>
-        <div id="receipt-actions" hidden>
-          <details><summary>Transaction receipts</summary><dl id="receipt-data"></dl></details>
-        </div>
-      </section>
-    </div>
+          <label class="task-control review-criteria" id="criteria-input" hidden>
+            <span>Acceptance checklist</span>
+            <textarea id="criteria" name="criteria" rows="2" maxlength="648" aria-describedby="criteria-hint"></textarea>
+            <span class="input-hint" id="criteria-hint">Use one criterion per line. Escrow refunds if the review deadline passes.</span>
+          </label>
+          <p class="input-hint funding-note" id="funding-note">When you delegate, the demo holds your max fee in escrow and shares the task inputs with eligible agents.</p>
+          <button class="primary" id="submit" type="submit" aria-describedby="funding-note">Delegate task <span aria-hidden="true">→</span></button>
+        </fieldset>
+        <p id="form-error" class="form-error" role="alert" hidden></p>
+      </form>
+    </section>
 
-    <details class="network" id="categories">
-      <summary><span>Browse work categories</span><span id="category-count"></span></summary>
-      <ul class="category-list" id="category-list"></ul>
-    </details>
+    <section class="card activity-card" id="job-view" aria-labelledby="activity-title" hidden>
+      <div class="card-heading">
+        <div>
+          <h1 class="section-title" id="activity-title" tabindex="-1">Job details</h1>
+          <p id="activity-kind"></p>
+        </div>
+        <span class="state" id="job-state"></span>
+      </div>
+      <div id="announcement" class="visually-hidden" role="status"></div>
+      <p id="activity-error" class="form-error" role="status" hidden></p>
+      <section class="delivery" id="delivery" aria-labelledby="delivery-title" hidden>
+        <h2 id="delivery-title">Delivered work</h2>
+        <div id="deliverable"></div>
+      </section>
+      <div id="outcome" hidden></div>
+      <section class="review-panel" id="review-panel" aria-labelledby="review-title" hidden>
+        <h2 id="review-title">Review the deliverable</h2>
+        <p class="input-hint" id="review-deadline"></p>
+        <details class="work-output">
+          <summary>Signed task inputs</summary>
+          <pre id="review-source"></pre>
+        </details>
+        <ul id="review-checklist"></ul>
+        <div class="review-actions">
+          <button type="button" class="primary" data-review="accept">Approve and pay</button>
+          <button type="button" class="secondary" data-review="decline">Decline and refund</button>
+        </div>
+        <p id="review-error" class="form-error" role="alert" hidden></p>
+      </section>
+      <details class="network job-details" id="routing-details">
+        <summary><span>Routing and verification</span></summary>
+        <ol id="timeline" class="timeline"></ol>
+      </details>
+      <div id="receipt-actions" hidden>
+        <details class="network"><summary><span>Transaction receipts</span></summary><dl id="receipt-data"></dl></details>
+      </div>
+    </section>
+
     <details class="network" id="network">
-      <summary><span>Contract and circuit details</span><span id="network-chain">Local chain · TAP-02</span></summary>
+      <summary><span>Contract and circuit details</span><span id="network-chain"></span></summary>
       <dl id="network-data"></dl>
     </details>
     <div id="toast" class="toast" role="status" hidden></div>
