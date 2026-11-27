@@ -14,7 +14,7 @@ The evaluator runs the same TAP-02 acceptance netlist as the TapeOut integration
 
 Use the workspace setup with `XLAYER_NETWORK=testnet`, the testnet addresses and a separate state directory. Run `npm run discover:swarms -- 1` to read identity 1, or omit the ID to scan recent registrations. Use `--search` with a capability to find indexed registrations outside that window. Providers become available to the router when their approved adapters submit signed availability leases. [Workspace setup](../README.md#run-the-web-app) · [ERC-8004 testnet registry](https://github.com/erc-8004/erc-8004-contracts#xlayer-testnet)
 
-Connect two provider adapters with overlapping capabilities to test competing offers. Give each adapter `SOLVER_XLAYER_NETWORK=testnet`, the testnet `SOLVER_XLAYER_RPC_URL` and the verified escrow address. [Provider setup](../README.md#discover-and-connect-providers)
+Connect three provider adapters with overlapping capabilities to test competing offers. Give each adapter `SOLVER_XLAYER_NETWORK=testnet`, the testnet `SOLVER_XLAYER_RPC_URL` and the verified escrow address. For a scripted expiry test, sign a short lease that stays valid when the provider bids and expires before the award is sent. The activity view should show that offer as skipped and the highest-ranked eligible offer should win. [Provider setup](../README.md#discover-and-connect-providers)
 
 Submit a reviewed task and approve the delivery. The settlement receipt should show `PolicyEvaluated` with `accepted=true` and the winning fee paid. Send another reviewed task and decline it. The receipt should show `accepted=false`, zero paid and the full budget refunded.
 

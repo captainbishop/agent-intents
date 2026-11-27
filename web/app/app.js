@@ -512,8 +512,18 @@ function render(job) {
       ' s</span><span class="score" aria-label="Score out of 100">' + bid.score.toFixed(2) + '</span><span class="history">' + history + '</span></div>';
   }).join("") + '</div>' : "";
 
+  const skippedBids = job.excludedBids ?? [];
+  const exclusionReasons = {
+    provider_unavailable: "Provider unavailable at selection",
+    offer_expired: "Offer expired",
+    too_late: "Delivery estimate exceeded the time remaining",
+  };
+  const exclusions = skippedBids.map(({ name, reason }) =>
+    '<p><strong>' + escape(name) + '</strong>Skipped. ' + escape(exclusionReasons[reason] ?? "Offer was ineligible") + '.</p>').join("");
+  const rankedReplies = skippedBids.length ? "Ranked " + job.bids.length + " of " + job.responses + " received bids." : replies + ".";
   const matchText = job.status === "no_match" ? "No eligible bids remained when matching closed." :
-    job.status === "matching" ? "Collecting live bids · " + replies : replies + " from available solvers.";
+    job.selectionPending ? "Matching closed. " + rankedReplies :
+    job.status === "matching" ? "Collecting live bids · " + replies : rankedReplies;
   const nextBid = job.bids[1];
   const tieBreak = job.winner && nextBid?.score === job.winner.score ?
     (nextBid.fee !== job.winner.fee ? "lower fee" :
@@ -549,7 +559,7 @@ function render(job) {
     stopped && index === failureStep ? "stopped" : stage === index ? "active" : "";
   $("routing-details").hidden = job.funding === "0x";
   $("timeline").innerHTML =
-    step(1, "Find eligible agents", matchText, stepStatus(0), bids) +
+    step(1, "Find eligible agents", matchText, stepStatus(0), bids + exclusions) +
     step(2, "Select an agent", awardText, stepStatus(1), job.winner ? weights : "") +
     step(3, job.buyerReview ? "Buyer review" : "Verify the result", verifyText, stepStatus(2)) +
     step(4, "Settle escrow", settlementText, stepStatus(3));

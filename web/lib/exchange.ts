@@ -29,6 +29,9 @@ type Offer = {
   signature: Hex;
 };
 type RankedOffer = Offer & { score: number; history: TrackRecord };
+type ExcludedBid = Pick<Offer, "name" | "solver"> & {
+  reason: "provider_unavailable" | "offer_expired" | "too_late";
+};
 type Settlement = { paid: string; refunded: string; transaction: Hex; gasUsed: string };
 type VerifiedEvidence = { resultId: Hex; submission: Hex } & (
   { transaction: Hex; logIndex: number; actual: string } |
@@ -66,6 +69,7 @@ type Job = {
   reviewDecision?: boolean;
   verification?: Promise<boolean>;
   ranking?: RankedOffer[];
+  excludedBids?: ExcludedBid[];
   winner?: RankedOffer;
   award?: Hex;
   evidence?: VerifiedEvidence;
@@ -87,6 +91,14 @@ const showBid = (bid: RankedOffer) => ({
 
 export class NoAvailableSolver extends Error {}
 export class DuplicateRequest extends Error {}
+class AwardSkipped extends Error {
+  readonly reason?: ExcludedBid["reason"];
+
+  constructor(reason?: ExcludedBid["reason"]) {
+    super("The award was skipped before sending.");
+    this.reason = reason;
+  }
+}
 
 export function createExchange(chain: Chain, bidWindowMs: number, restored?: ExchangeSnapshot, live?: {
   save(state: ExchangeSnapshot): void;
@@ -418,31 +430,54 @@ export function createExchange(chain: Chain, bidWindowMs: number, restored?: Exc
     job.acceptingBids = false;
     if (job.settlement || job.refundPromise) return;
     const now = seconds();
-    const eligible = (offer: Offer, at: number) =>
-      available(offer.solver, job.work.capability, at) && offer.validUntil > at && at + offer.etaSeconds < job.deadline;
-    const candidates = Array.from(job.bids.values()).filter((offer) => eligible(offer, now));
+    const exclusions: ExcludedBid[] = [];
+    job.excludedBids = exclusions;
+    const exclusionReason = ({ solver, validUntil, etaSeconds }: Offer, at: number): ExcludedBid["reason"] | undefined =>
+      !available(solver, job.work.capability, at) ? "provider_unavailable" :
+        validUntil <= at ? "offer_expired" : at + etaSeconds >= job.deadline ? "too_late" : undefined;
+    const candidates = Array.from(job.bids.values()).filter((offer) => {
+      const reason = exclusionReason(offer, now);
+      if (!reason) return true;
+      exclusions.push({ solver: offer.solver, name: offer.name, reason });
+      return false;
+    });
     job.ranking = rankOffers(candidates, job.selection, job.budget, job.deadline - now,
       trackRecords.get(job.work.capability) ?? new Map());
     checkpoint();
-    while (job.ranking.length && !job.refundPromise) {
+    while (job.ranking.length && !job.refundPromise && !job.settlement) {
       const winner = job.ranking[0];
-      if (eligible(winner, seconds())) {
+      let reason = exclusionReason(winner, seconds());
+      if (!reason) {
         try {
-          const receipt = await chain.write(chain.coordinator, chain.escrow, escrowAbi, "award", [winner, winner.signature]);
+          const args = [winner, winner.signature];
+          const receipt = liveChain ? await liveChain.write(chain.coordinator, chain.escrow, escrowAbi, "award", args, () => {
+            if (job.refundPromise || job.settlement) throw new AwardSkipped();
+            const reason = exclusionReason(winner, seconds());
+            if (reason) throw new AwardSkipped(reason);
+          }) : await chain.write(chain.coordinator, chain.escrow, escrowAbi, "award", args);
           job.winner = winner;
           job.award = receipt.transactionHash;
           update(job, "awarded");
           return;
         } catch (error) {
-          const rejected = error instanceof RevertedTransaction ||
-            (error instanceof BaseError && error.walk((cause) => cause instanceof ContractFunctionRevertedError)
-              instanceof ContractFunctionRevertedError);
-          if (!rejected || eligible(winner, seconds())) throw error;
+          if (error instanceof AwardSkipped) {
+            if (!error.reason) return;
+            reason = error.reason;
+          } else {
+            const rejected = error instanceof RevertedTransaction ||
+              (error instanceof BaseError && error.walk((cause) => cause instanceof ContractFunctionRevertedError)
+                instanceof ContractFunctionRevertedError);
+            if (!rejected) throw error;
+            reason = exclusionReason(winner, seconds());
+            if (!reason) throw error;
+          }
         }
       }
+      exclusions.push({ solver: winner.solver, name: winner.name, reason });
       job.ranking.shift();
+      checkpoint();
     }
-    if (!job.refundPromise) {
+    if (!job.refundPromise && !job.settlement) {
       await closeJob(job, "refund", chain.buyer, [job.id]);
       update(job, "no_match");
     }
@@ -602,6 +637,8 @@ export function createExchange(chain: Chain, bidWindowMs: number, restored?: Exc
     const job = jobs.get(id);
     if (!job) return;
     const draft = handoffJobs.get(id);
+    const selectionPending = job.status === "matching" && Boolean(job.ranking) && !job.acceptingBids;
+    const showRanking = job.status !== "matching" || selectionPending;
     const handoff = job.handoff && {
       maxFee: job.handoff.maxFee, deadline: job.handoff.deadline, id: draft?.id, provider: draft?.winner?.name,
       status: draft?.status ?? (["refunded", "no_match", "funding_failed"].includes(job.status) ? "skipped" :
@@ -612,7 +649,8 @@ export function createExchange(chain: Chain, bidWindowMs: number, restored?: Exc
       selection: job.selection, weights: weights[job.selection],
       invoice: job.work.capability === invoiceCapability ? invoice : undefined, maxFee: dollars(job.budget), deadline: job.deadline,
       activities: job.activities, openedAt: job.openedAt, responses: job.bids.size,
-      bids: job.status === "matching" ? [] : (job.ranking ?? []).map(showBid),
+      selectionPending, bids: showRanking ? (job.ranking ?? []).map(showBid) : [],
+      excludedBids: showRanking ? job.excludedBids ?? [] : [],
       winner: job.winner && showBid(job.winner), award: job.award, funding: job.funding,
       policyEvaluated: job.policyEvaluated, evidence: job.evidence, settlement: job.settlement,
       buyerReview: Boolean(job.reviewKey), checklist: "source" in job.work ? job.work.checklist : undefined,

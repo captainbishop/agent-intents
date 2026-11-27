@@ -48,8 +48,9 @@ export async function connectLiveChain(config: z.output<typeof configuration>) {
   });
   const domain = { name: "AgentIntents", version: "1", chainId: chain.id, verifyingContract: escrow };
   let transactions = Promise.resolve();
-  function write(signer: LocalAccount, address: Address, abi: Abi, functionName: string, args: readonly unknown[]) {
+  function write(signer: LocalAccount, address: Address, abi: Abi, functionName: string, args: readonly unknown[], beforeSend?: () => void) {
     const transaction = transactions.then(async () => {
+      beforeSend?.();
       try {
         const wallet = createWalletClient({ account: signer, chain, transport });
         const hash = await wallet.writeContract({ address, abi, functionName, args });

@@ -13,9 +13,9 @@ import { createExchange, DuplicateRequest, NoAvailableSolver } from "../web/lib/
 import type { ExchangeSnapshot } from "../web/lib/exchange.ts";
 import { loadLiveConfiguration } from "../web/lib/live-chain.ts";
 import { openLiveState } from "../web/lib/live-state.ts";
-import { bidTypes, feedTypes, leaseTypes, seconds } from "../web/lib/solver-protocol.ts";
+import { bidTypes, feedTypes, leaseTypes, seconds, submitAbi } from "../web/lib/solver-protocol.ts";
 import type { SolverOffer } from "../web/lib/solver-protocol.ts";
-import { expressionCapability, extractCapability } from "../web/lib/work.ts";
+import { expressionCapability, extractCapability, identifyArtifact } from "../web/lib/work.ts";
 import type { Capability } from "../web/lib/work.ts";
 import { workspaceHandler } from "../web/app/api/handler.ts";
 
@@ -175,6 +175,82 @@ test("a winning provider can recover its work after restart before its availabil
       await revoked.stop();
     }
   } finally {
+    await market.stop();
+    chain.stop();
+  }
+});
+
+test("an expired provider is skipped and the next eligible offer settles", async ({ mock }) => {
+  const chain = await startChain();
+  const providers = [...chain.solvers, chain.payer];
+  const allowlist = Object.fromEntries(providers.map(({ address }): [Address, Capability[]] => [address, [extractCapability]]));
+  const realNow = Date.now;
+  let offset = 0;
+  let awardQueued = false;
+  let releaseAward!: () => void;
+  const queuedTransaction = new Promise<void>((resolve) => { releaseAward = resolve; });
+  type Write = Parameters<typeof chain.write>;
+  const queuedChain = {
+    ...chain,
+    async write(signer: Write[0], address: Write[1], abi: Write[2], name: Write[3], args: Write[4], extra?: bigint | (() => void)) {
+      if (name === "award" && !awardQueued) {
+        awardQueued = true;
+        await queuedTransaction;
+      }
+      if (typeof extra === "function") extra();
+      return chain.write(signer, address, abi, name, args, typeof extra === "bigint" ? extra : undefined);
+    },
+    async jobEvents() { assert.fail("The queued award should settle without reconciliation."); },
+  };
+  const market = createExchange(queuedChain, 2300, undefined, { allowlist, save() {} });
+  mock.method(Date, "now", () => realNow() + offset);
+  try {
+    for (const [index, account] of providers.entries()) {
+      const lease = { solver: account.address, capability: extractCapability, name: "Provider " + (index + 1),
+        validUntil: seconds() + (index === 0 ? 15 : 55) } as const;
+      const signature = await account.signTypedData({ domain: chain.domain, types: leaseTypes, primaryType: "SolverLease",
+        message: { ...lease, validUntil: BigInt(lease.validUntil) } });
+      assert.equal(await market.register({ ...lease, signature }), true);
+    }
+    const work = { capability: extractCapability, document: "Project: Haven\nRelease: 9.1\nOwner: Folake" } as const;
+    const { id } = await market.create(work, "5.00", 3, "lowest_fee");
+    const deadline = market.get(id)!.deadline;
+    for (const [index, account] of providers.entries()) {
+      const offer = { solver: account.address, fee: BigInt(index + 1) * 1_000_000n, etaSeconds: 10, validUntil: deadline };
+      const signature = await account.signTypedData({ domain: chain.domain, types: bidTypes, primaryType: "Bid",
+        message: { ...offer, intentId: id, validUntil: BigInt(deadline) } });
+      assert.equal(await market.bid(id, { ...offer, signature }), true);
+    }
+    for (let attempt = 0; !awardQueued; attempt++) {
+      assert.ok(attempt < 70, "The first award did not reach the queue.");
+      await wait(100);
+    }
+    assert.equal(market.eligible, 3);
+    const queued = market.get(id)!;
+    offset = 16_000;
+    assert.equal(market.eligible, 2);
+    releaseAward();
+    for (let attempt = 0; !market.get(id)?.award; attempt++) {
+      assert.ok(attempt < 70, "The next eligible offer did not win.");
+      await wait(100);
+    }
+    const selected = market.get(id)!;
+    assert.equal(selected.responses, 3);
+    assert.equal(selected.winner?.solver, providers[1].address);
+    assert.equal(queued.selectionPending, true);
+    assert.equal(queued.bids.length, 3);
+    assert.deepEqual(selected.bids.map(({ solver }) => solver), providers.slice(1).map(({ address }) => address));
+    assert.deepEqual(selected.excludedBids, [{ solver: providers[0].address, name: "Provider 1", reason: "provider_unavailable" }]);
+    const artifact = { kind: "fields", fields: { project: "Haven", release: "9.1", owner: "Folake" } } as const;
+    const submission = await chain.write(providers[1], chain.escrow, submitAbi, "submit", [id, identifyArtifact(id, artifact)]);
+    assert.equal(await market.result(id, { artifact, submission: submission.transactionHash }), true);
+    const completed = market.get(id);
+    assert.equal(completed?.status, "paid");
+    assert.equal(completed?.policyEvaluated, true);
+    assert.equal(completed?.settlement?.paid, "2.00");
+    assert.equal(completed?.settlement?.refunded, "3.00");
+  } finally {
+    releaseAward();
     await market.stop();
     chain.stop();
   }
