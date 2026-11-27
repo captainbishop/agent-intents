@@ -16,7 +16,7 @@ import type { Work } from "../web/lib/work.ts";
 import { commissionWorkSchema, reportSchema } from "../web/lib/catalog.ts";
 import { A2aDispatchStopped, createA2aProvider } from "../web/lib/a2a.ts";
 import { providerJson } from "../web/lib/provider-http.ts";
-import { logBlockRanges } from "../web/lib/xlayer-rpc.ts";
+import { logBlockRanges, xLayerNetworkSchema, xLayerNetworks } from "../web/lib/xlayer-rpc.ts";
 
 const [coordinator, name = "Independent Solver", fee = "2.75", eta = "25", strategy = "logs", advertised = invoiceCapability] = process.argv.slice(2);
 const capabilityList = [...new Set(advertised.split(","))].map((item) => capabilitySchema.parse(item));
@@ -50,8 +50,12 @@ async function request(path: string, body?: unknown, headers: Record<string, str
 const response = await request("/api/catalog");
 if (!response.ok) throw new Error("The solver could not read the coordinator.");
 const catalog = await response.json() as Catalog;
-const live = catalog.testFixtures === false && catalog.chainId === 196;
 const fixtures = catalog.testFixtures === true && catalog.chainId === 31337;
+const network = xLayerNetworkSchema.safeParse(fixtures ? undefined : process.env.SOLVER_XLAYER_NETWORK);
+if (!network.success) throw new Error("Set SOLVER_XLAYER_NETWORK to mainnet or testnet.");
+const profile = xLayerNetworks[network.data];
+const live = catalog.testFixtures === false;
+if (live && catalog.chainId !== profile.chainId) throw new Error("The coordinator chain must match SOLVER_XLAYER_NETWORK (" + profile.network + ").");
 const suppliedFile = fixtures ? process.env.SOLVER_JOB_FILE : undefined;
 const supplied = suppliedFile ? z.object({ work: commissionWorkSchema, artifact: reportSchema }).strict()
   .parse(JSON.parse(await readFile(suppliedFile, "utf8"))) : undefined;
@@ -93,12 +97,12 @@ if (executorUrl && (executorUrl.username || executorUrl.password || executorUrl.
   throw new Error("Use an HTTPS executor in the live workspace and a loopback executor in integration tests.");
 }
 const chain = defineChain({
-  id: catalog.chainId, name: live ? "X Layer" : "Integration test chain",
+  id: catalog.chainId, name: live ? profile.network : "Integration test chain",
   nativeCurrency: { name: live ? "OKB" : "Test gas", symbol: live ? "OKB" : "ETH", decimals: 18 },
   rpcUrls: { default: { http: [rpcUrl] } },
 });
 const transport = http(undefined, { timeout: 25000, retryCount: 0 });
-const client = createPublicClient({ chain, transport, pollingInterval: 100 });
+const client = createPublicClient({ chain, transport, pollingInterval: 100, ccipRead: false });
 const rpcChainId = await client.getChainId().catch(() => undefined);
 if (rpcChainId !== catalog.chainId) throw new Error("Could not verify the solver RPC chain ID.");
 const wallet = createWalletClient({ chain, transport, account: signer });

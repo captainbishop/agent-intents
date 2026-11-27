@@ -3,10 +3,8 @@ import { createPublicClient, getAddress, http, parseAbi, zeroAddress } from "vie
 import { z } from "zod";
 import { inspectAgentCard } from "../web/lib/a2a.ts";
 import { providerJson } from "../web/lib/provider-http.ts";
-import { logBlockRanges } from "../web/lib/xlayer-rpc.ts";
-import deployments from "../deployments.json" with { type: "json" };
+import { logBlockRanges, xLayerNetworkSchema, xLayerNetworks } from "../web/lib/xlayer-rpc.ts";
 
-const registry = getAddress(deployments.erc8004IdentityRegistry);
 const abi = parseAbi([
   "function ownerOf(uint256 tokenId) view returns (address)",
   "function tokenURI(uint256 tokenId) view returns (string)",
@@ -50,11 +48,17 @@ async function main() {
     return;
   }
 
-  const rpc = https(process.env.XLAYER_RPC_URL ?? "https://rpc.xlayer.tech");
-  const client = createPublicClient({ transport: http(rpc.href, { timeout: 12000, retryCount: 0 }) });
+  const network = xLayerNetworkSchema.safeParse(process.env.XLAYER_NETWORK);
+  if (!network.success) throw new Error("Set XLAYER_NETWORK to mainnet or testnet.");
+  const profile = xLayerNetworks[network.data];
+  const registry = getAddress(profile.erc8004IdentityRegistry);
+  const rpc = https(process.env.XLAYER_RPC_URL ?? profile.rpcUrl);
+  const client = createPublicClient({ transport: http(rpc.href, { timeout: 12000, retryCount: 0 }), ccipRead: false });
   const origins = new Set(values["metadata-origin"]?.map((origin) => https(origin).origin));
-  const [chainId, block] = await Promise.all([client.getChainId(), client.getBlockNumber()]);
-  if (chainId !== deployments.chainId) throw new Error("The discovery RPC must be X Layer mainnet.");
+  if (await client.getChainId() !== profile.chainId) throw new Error("The discovery RPC must be " + profile.network + ".");
+  const block = await client.getBlockNumber();
+  const registryCode = await client.getCode({ address: registry, blockNumber: block });
+  if (!registryCode || registryCode === "0x") throw new Error("The ERC-8004 identity registry is missing on " + profile.network + ".");
   const ids = [...new Set(positionals.map(integer))];
   if (!ids.length) {
     const to = values["to-block"] ? integer(values["to-block"]) : block;
@@ -71,7 +75,7 @@ async function main() {
     console.log("Registered in blocks " + from + "–" + to + ": " + ids.length);
   }
   if (ids.length > 50) throw new Error("Inspect up to 50 identities per call. Narrow the range or list specific IDs.");
-  console.log("X Layer ERC-8004 identities at block " + block);
+  console.log(profile.network + " ERC-8004 identities at block " + block);
   for (const id of ids) {
     const chain = { address: registry, abi, args: [id], blockNumber: block } as const;
     try {

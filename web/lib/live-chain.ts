@@ -36,7 +36,7 @@ export async function loadLiveConfiguration(environment: NodeJS.ProcessEnv = pro
 }
 
 export async function connectLiveChain(config: z.output<typeof configuration>) {
-  const { chain, transport, publicClient } = connectXLayerRpc(config.XLAYER_RPC_URL);
+  const { chain, transport, publicClient } = connectXLayerRpc(config.XLAYER_RPC_URL, config.XLAYER_NETWORK);
   const buyer = privateKeyToAccount(config.LIVE_BUYER_PRIVATE_KEY);
   const coordinator = privateKeyToAccount(config.LIVE_AWARDER_PRIVATE_KEY);
   const verifier = privateKeyToAccount(config.LIVE_VERIFIER_PRIVATE_KEY);
@@ -79,6 +79,7 @@ export async function connectLiveChain(config: z.output<typeof configuration>) {
     })), publicClient.getBlock({ blockNumber: finalized })]);
     return { events, finalizedTime: Number(block.timestamp) };
   }
+  const processorSource = config.XLAYER_NETWORK === "testnet" ? "xlayer-testnet" : "xlayer";
   return { publicClient, buyer, coordinator, verifier, escrow, token, processor, circuitId, policy,
-    policyHash, domain, tokenSymbol, tokenAbi, write, jobEvents, processorSource: "xlayer" as const, stop() {} };
+    policyHash, domain, tokenSymbol, tokenAbi, write, jobEvents, processorSource, stop() {} };
 }

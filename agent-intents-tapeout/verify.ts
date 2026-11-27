@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
-import { createPublicClient, http, isAddress, keccak256, parseAbi } from "viem";
+import { isAddress, keccak256, parseAbi } from "viem";
 import { buildAcceptancePolicy, evaluateLocalNetlist, policyInput } from "./policy.ts";
+import { checkXLayerBlock, connectXLayerRpc, readDeploymentValue, readXLayerBlock } from "../web/lib/deployment.ts";
+import { xLayerNetworkSchema, xLayerNetworks } from "../web/lib/xlayer-rpc.ts";
 
 const policy = buildAcceptancePolicy();
 if (process.argv.includes("--emit")) {
@@ -12,26 +14,30 @@ if (process.argv.includes("--emit")) {
   if (!processor || !isAddress(processor) || !circuitId || !/^[1-9]\d*$/.test(circuitId)) {
     throw new Error("Set TAPEOUT_PROCESSOR and TAPEOUT_CIRCUIT_ID for the published acceptance policy. Use --emit to print the netlist.");
   }
-  const client = createPublicClient({ transport: http(process.env.XLAYER_RPC_URL ?? "https://rpc.xlayer.tech") });
+  const network = xLayerNetworkSchema.parse(process.env.XLAYER_NETWORK);
+  if (reference && network !== "mainnet") throw new Error("The reference circuit is on X Layer mainnet.");
+  const profile = xLayerNetworks[network];
+  const { publicClient: client } = connectXLayerRpc(process.env.XLAYER_RPC_URL ?? profile.rpcUrl, network);
   const abi = parseAbi([
     "function circuitInfo(uint256 id) view returns (uint32, uint32, uint32, uint32)",
     "function netlist(uint256 id) view returns (bytes)",
     "function eval(uint256 id, bytes inputs) view returns (bytes)",
   ]);
   const id = BigInt(circuitId);
-  assert.equal(await client.getChainId(), 196, "X Layer chain ID");
-  const blockNumber = await client.getBlockNumber();
+  const block = await readXLayerBlock(client, network);
+  const { blockNumber } = block;
   const call = { address: processor, abi, blockNumber } as const;
 
-  const info = await client.readContract({ ...call, functionName: "circuitInfo", args: [id] });
-  const netlist = await client.readContract({ ...call, functionName: "netlist", args: [id] });
+  const info = await readDeploymentValue("the circuit metadata", () => client.readContract({ ...call, functionName: "circuitInfo", args: [id] }));
+  const netlist = await readDeploymentValue("the circuit netlist", () => client.readContract({ ...call, functionName: "netlist", args: [id] }));
   if (reference) {
     assert.deepEqual(info, [8, 2, 0, 45], "Reference circuit metadata");
     const cases = ["0x00", "0x01", "0x08", "0x12", "0x3f", "0x80", "0xba", "0xff"] as const;
     for (const input of cases) {
-      const onchain = await client.readContract({ ...call, functionName: "eval", args: [id, input] });
+      const onchain = await readDeploymentValue("the reference circuit output", () => client.readContract({ ...call, functionName: "eval", args: [id, input] }));
       assert.equal(onchain, evaluateLocalNetlist(netlist, input, info[0], info[1]));
     }
+    await checkXLayerBlock(client, block);
     console.log("Matched " + cases.length + " X Layer reference vectors at block " + blockNumber + " for " + processor + " circuit #" + id);
   } else {
     assert.deepEqual(info, [64, 1, 0, policy.gates], "Circuit metadata");
@@ -42,9 +48,10 @@ if (process.argv.includes("--emit")) {
       [0xffffffff, 0xffffffff, "0x01"],
       [0xffffffff, 0x7fffffff, "0x00"],
     ] as const) {
-      const value = await client.readContract({ ...call, functionName: "eval", args: [id, policyInput(expected, actual)] });
+      const value = await readDeploymentValue("the acceptance circuit output", () => client.readContract({ ...call, functionName: "eval", args: [id, policyInput(expected, actual)] }));
       assert.equal(value, output);
     }
-    console.log("Verified 4 vectors on X Layer at block " + blockNumber + " for " + processor + " circuit #" + id);
+    await checkXLayerBlock(client, block);
+    console.log("Verified 4 vectors on " + profile.network + " at block " + blockNumber + " for " + processor + " circuit #" + id);
   }
 }

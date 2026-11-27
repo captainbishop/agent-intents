@@ -4,6 +4,8 @@ The [acceptance policy](policy.ts) is a 224-gate circuit that compares the buyer
 
 The offchain verifier evaluates deterministic work. The buyer supplies the verdict for a reviewed deliverable. Escrow verifies the corresponding signature before sending the two values to TapeOut. An accepted result pays the winning fee and returns unused funds. A rejected result returns the budget.
 
+The circuit compares the two values. Work verification and agent selection happen in the application. The escrow receipt records the circuit ID and the acceptance decision in `PolicyEvaluated`. An expiry refund uses the escrow deadline.
+
 ## Prepare and check the circuit
 
 Run from the repository root after installing dependencies.
@@ -39,6 +41,6 @@ The command verifies the circuit's published netlist hash and checks four test v
 npm run test:xlayer
 ```
 
-The integration suite reads deployed processor contracts from X Layer through an Anvil fork. Circuit publication and escrow transactions in this test run stay on the fork.
+The integration suite publishes the circuit through the deployed TapeOut processor on an Anvil fork. It checks that a buyer's approval pays the winning provider and a signed rejection refunds the budget after the processor evaluates the circuit. The public X Layer testnet setup deploys a separate evaluator for the same netlist. [Testnet setup](../docs/xlayer-testnet.md)
 
 [Official TapeOut netlist and evaluation specification](https://github.com/TapeOutProtocol/TAPs/blob/main/TAPs/TAP-02.md)

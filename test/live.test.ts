@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { randomUUID } from "node:crypto";
+import { createServer } from "node:http";
 import { setTimeout as wait } from "node:timers/promises";
 import type { Address } from "viem";
 import { escrowAbi } from "../web/lib/contracts.ts";
@@ -16,9 +17,39 @@ import { bidTypes, feedTypes, leaseTypes, seconds } from "../web/lib/solver-prot
 import type { SolverOffer } from "../web/lib/solver-protocol.ts";
 import { expressionCapability, extractCapability } from "../web/lib/work.ts";
 import type { Capability } from "../web/lib/work.ts";
+import { workspaceHandler } from "../web/app/api/handler.ts";
 
 test("live startup requires an explicit deployment instead of falling back to fixtures", async () => {
   await assert.rejects(loadLiveConfiguration({}), /Live workspace configuration.*XLAYER_ESCROW/);
+});
+
+test("a live operator request is scoped to the deployment it opened", async () => {
+  const chain = await startChain();
+  const exchange = createExchange(chain, 1000);
+  const assetBody = { "index.html": Buffer.alloc(0), "globals.css": Buffer.alloc(0), "app.js": Buffer.alloc(0) };
+  const server = createServer(workspaceHandler({ chain, exchange, live: true, testFixtures: false, assetBody }));
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    const url = "http://127.0.0.1:" + address.port;
+    const { sessionId } = await fetch(url + "/api/catalog").then((response) => response.json());
+    assert.equal(sessionId, chain.escrow + "." + chain.buyer.address);
+    const stale = { "X-Workspace-Deployment": "1952." + sessionId };
+    assert.equal((await fetch(url + "/api/jobs", { headers: stale })).status, 409);
+    assert.equal((await fetch(url + "/api/intents", { method: "POST", headers: stale })).status, 409);
+    assert.equal((await fetch(url + "/api/intents", { method: "POST", headers: { Origin: url } })).status, 409);
+    const current = { "X-Workspace-Deployment": sessionId };
+    assert.equal((await fetch(url + "/api/jobs", { headers: current })).status, 200);
+    assert.equal((await fetch(url + "/api/intents", { method: "POST", headers: current })).status, 400);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await exchange.stop();
+    chain.stop();
+  }
 });
 
 test("restart can fund the same approved handoff after an interrupted opening", async () => {

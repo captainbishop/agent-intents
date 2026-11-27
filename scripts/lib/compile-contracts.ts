@@ -33,8 +33,8 @@ export function compileContracts() {
   return compilation;
 }
 
-export function compileEscrow() {
-  const escrow = compileContracts()["IntentEscrow.sol"]?.IntentEscrow;
-  if (!escrow?.evm.bytecode.object) throw new Error("Missing IntentEscrow bytecode.");
-  return { abi: escrow.abi, bytecode: ("0x" + escrow.evm.bytecode.object) as Hex };
+export function compileArtifact(name: string) {
+  const artifact = compileContracts()[name + ".sol"]?.[name];
+  if (!artifact?.evm.bytecode.object) throw new Error("Missing bytecode for " + name + ".");
+  return { abi: artifact.abi, bytecode: ("0x" + artifact.evm.bytecode.object) as Hex };
 }

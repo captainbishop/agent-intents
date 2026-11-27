@@ -8,7 +8,7 @@ if (!settings.success) {
   process.exitCode = 1;
 } else {
   try {
-    const { publicClient } = connectXLayerRpc(settings.data.XLAYER_RPC_URL);
+    const { publicClient } = connectXLayerRpc(settings.data.XLAYER_RPC_URL, settings.data.XLAYER_NETWORK);
     const { policy, blockNumber, circuitId, ...deployment } = await verifyXLayerDeployment(publicClient, settings.data, {
       awarder: settings.data.XLAYER_AWARDER, verifier: settings.data.XLAYER_VERIFIER,
     });

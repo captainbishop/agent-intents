@@ -6,6 +6,8 @@ import { createWalletClient, getAddress, http, zeroHash } from "viem";
 import { startChain } from "./fixtures/chain.ts";
 import { verifyXLayerDeployment } from "../web/lib/deployment.ts";
 import { prepareEscrowDeployment } from "../scripts/lib/prepare-escrow.ts";
+import { prepareTestnetContracts } from "../scripts/lib/prepare-testnet.ts";
+import { tokenAbi } from "../web/lib/contracts.ts";
 
 test("deployment verification checks the chain, escrow roles, published policy and block hash", async ({ mock }) => {
   const ledger = await startChain();
@@ -76,6 +78,53 @@ test("the unsigned escrow transaction deploys the verified token, roles and circ
     assert.equal(verified.token, plan.token);
     assert.equal(verified.awarder, roles.awarder);
     assert.equal(verified.verifier, roles.verifier);
+
+    const testnet = { ...ledger.publicClient, getChainId: async () => 1952 };
+    await assert.rejects(prepareEscrowDeployment(testnet, infrastructure, roles), /expected X Layer mainnet.*1952/i);
+    const testnetConfig = { ...infrastructure, XLAYER_NETWORK: "testnet" as const };
+    await assert.rejects(prepareEscrowDeployment(client, testnetConfig, roles), /expected X Layer testnet.*196/i);
+    const testnetPlan = await prepareEscrowDeployment(testnet, testnetConfig, roles);
+    assert.equal(testnetPlan.chainId, 1952);
+    assert.equal(testnetPlan.transaction.data, plan.transaction.data);
+    const testnetDeployment = await verifyXLayerDeployment(testnet, { ...testnetConfig, XLAYER_ESCROW: receipt.contractAddress }, roles);
+    assert.equal(testnetDeployment.chainId, 1952);
+  } finally {
+    ledger.stop();
+  }
+});
+
+test("testnet preparation deploys a test token and evaluator matching the escrow policy", async () => {
+  const ledger = await startChain();
+  try {
+    const mainnet = { ...ledger.publicClient, getChainId: async () => 196 };
+    await assert.rejects(prepareTestnetContracts(mainnet, ledger.buyer.address, ledger.payer.address), /expected X Layer testnet.*196/i);
+    const testnet = { ...ledger.publicClient, getChainId: async () => 1952 };
+    const plan = await prepareTestnetContracts(testnet, ledger.buyer.address, ledger.payer.address);
+    assert.equal(plan.chainId, 1952);
+    assert.equal(plan.netlistHash, ledger.policy.hash);
+    const wallet = createWalletClient({ chain: ledger.publicClient.chain, account: ledger.buyer, transport: http(ledger.rpcUrl) });
+    async function deploy(transaction: typeof plan.transactions.settlementToken) {
+      assert.equal(transaction.to, null);
+      const hash = await wallet.sendTransaction({ data: transaction.data, value: BigInt(transaction.value) });
+      const receipt = await ledger.publicClient.waitForTransactionReceipt({ hash });
+      assert.equal(receipt.status, "success");
+      assert.ok(receipt.contractAddress);
+      return receipt.contractAddress;
+    }
+    const token = await deploy(plan.transactions.settlementToken);
+    const processor = await deploy(plan.transactions.circuitEvaluator);
+    for (const [address, expected] of [[plan.buyer, 10_000_000_000n], [plan.payer, 20_000_000_000n]] as const) {
+      assert.equal(await ledger.publicClient.readContract({ address: token, abi: tokenAbi, functionName: "balanceOf", args: [address] }), expected);
+    }
+    const config = { XLAYER_NETWORK: "testnet", XLAYER_SETTLEMENT_TOKEN: token, TAPEOUT_PROCESSOR: processor,
+      TAPEOUT_CIRCUIT_ID: BigInt(plan.circuitId) } as const;
+    const roles = { awarder: ledger.coordinator.address, verifier: ledger.verifier.address };
+    const escrowPlan = await prepareEscrowDeployment(testnet, config, roles);
+    const escrow = await deploy(escrowPlan.transaction);
+    const verified = await verifyXLayerDeployment(testnet, { ...config, XLAYER_ESCROW: escrow }, roles);
+    assert.equal(verified.chainId, 1952);
+    assert.equal(verified.tokenSymbol, "dUSD");
+    assert.equal(verified.policyHash, escrowPlan.policyHash);
   } finally {
     ledger.stop();
   }

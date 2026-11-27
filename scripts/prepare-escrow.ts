@@ -9,7 +9,7 @@ if (!settings.success) {
 } else {
   try {
     const config = settings.data;
-    const { publicClient } = connectXLayerRpc(config.XLAYER_RPC_URL);
+    const { publicClient } = connectXLayerRpc(config.XLAYER_RPC_URL, config.XLAYER_NETWORK);
     const plan = await prepareEscrowDeployment(publicClient, config, { awarder: config.XLAYER_AWARDER, verifier: config.XLAYER_VERIFIER });
     console.log(JSON.stringify(plan, null, 2));
   } catch (error) {

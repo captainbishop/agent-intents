@@ -39,7 +39,8 @@ export async function startApplication({ port = 4176, bidWindowMs, xlayerFork = 
     session?.close();
     throw error;
   });
-  const state = live && openLiveState(live.config.AGENT_INTENTS_STATE_DIR, chain.escrow + ":" + chain.buyer.address + ":" + chain.policyHash);
+  const statePrefix = chain.processorSource === "xlayer-testnet" ? chain.domain.chainId + ":" : "";
+  const state = live && openLiveState(live.config.AGENT_INTENTS_STATE_DIR, statePrefix + chain.escrow + ":" + chain.buyer.address + ":" + chain.policyHash);
   const access = live ? Buffer.from("Basic " + Buffer.from("operator:" + live.config.WORKSPACE_ACCESS_TOKEN).toString("base64")) : undefined;
   let exchange: ReturnType<typeof createExchange>;
   try {

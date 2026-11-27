@@ -24,6 +24,7 @@ let definitions = new Map();
 let reviewPending = false;
 let reviewContext;
 let live = true;
+let workspaceDeployment;
 let tokenSymbol = "";
 let refreshingPool = false;
 let agentListVersion;
@@ -78,6 +79,9 @@ const post = (body) => ({
 });
 
 async function api(path, options) {
+  if (workspaceDeployment) {
+    options = { ...options, headers: { ...options?.headers, "X-Workspace-Deployment": workspaceDeployment } };
+  }
   const response = await fetch(path, options);
   const data = await response.json();
   if (!response.ok) {
@@ -817,6 +821,7 @@ jobHistory.addEventListener("keydown", (event) => {
 try {
   const config = await api("/api/catalog");
   live = !config.testFixtures;
+  if (live) workspaceDeployment = config.sessionId;
   tokenSymbol = config.tokenSymbol;
   $("fee-unit").textContent = tokenSymbol;
   $("pool-panel").hidden = !live;
@@ -840,10 +845,11 @@ try {
   ]));
   setInterval(() => void refreshHistory(), 2500);
   const onFork = config.processorSource === "xlayer-fork";
-  $("environment-label").textContent = live ? "X Layer" : onFork ? "X Layer fork test" : "Integration test";
-  $("network-chain").textContent = live || onFork ? "X Layer · TapeOut" : "Chain " + config.chainId + " · TAP-02";
+  const onTestnet = config.processorSource === "xlayer-testnet";
+  $("environment-label").textContent = onTestnet ? "X Layer testnet" : live ? "X Layer" : onFork ? "X Layer fork test" : "Integration test";
+  $("network-chain").textContent = onTestnet ? "X Layer testnet · TAP-02" : live || onFork ? "X Layer · TapeOut" : "Chain " + config.chainId + " · TAP-02";
   $("network-data").innerHTML = address("Escrow address", config.escrow) +
-    address(live || onFork ? "TapeOut processor" : "Local processor address", config.processor) +
+    address(onTestnet ? "TapeOut TAP-02 evaluator" : live || onFork ? "TapeOut processor" : "Local processor address", config.processor) +
     (config.forkBlock ? value("X Layer source block", config.forkBlock) : "") +
     (config.publication ? address("Fork circuit publication", config.publication) : "") +
     value("Circuit", "#" + config.circuitId + " · " + config.gates + " NAND gates") +

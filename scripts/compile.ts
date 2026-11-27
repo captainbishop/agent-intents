@@ -1,8 +1,8 @@
-import { compileContracts, compileEscrow } from "./lib/compile-contracts.ts";
+import { compileArtifact, compileContracts } from "./lib/compile-contracts.ts";
 
 const contracts = ["IntentEscrow", "DemoDollar", "LocalTapeOutProcessor"];
 if (process.argv.includes("--artifact")) {
-  console.log(JSON.stringify(compileEscrow(), null, 2));
+  console.log(JSON.stringify(compileArtifact("IntentEscrow"), null, 2));
 } else {
   const compiled = compileContracts();
   for (const name of contracts) {

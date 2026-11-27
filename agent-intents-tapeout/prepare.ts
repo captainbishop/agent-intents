@@ -3,6 +3,7 @@ import { connectXLayerRpc, deploymentAddress, DeploymentCheckError, settlementSc
 import { prepareTapeOutPublication } from "./publication.ts";
 
 const settings = z.object({
+  XLAYER_NETWORK: z.literal("mainnet").optional(),
   XLAYER_RPC_URL: settlementSchema.shape.XLAYER_RPC_URL,
   TAPEOUT_PROCESSOR: deploymentAddress,
   TAPEOUT_PUBLISHER: deploymentAddress,

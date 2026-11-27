@@ -95,13 +95,13 @@ The coordinator ranks signed offers that fit the fee cap and time remaining. New
 | Contract | Responsibility |
 | --- | --- |
 | [IntentEscrow](contracts/IntentEscrow.sol) | Locks the signed fee cap, enforces the award and result commitment, then pays or refunds according to the TapeOut verdict. The buyer can reclaim funds after the deadline. |
-| [DemoDollar](contracts/DemoDollar.sol) and [LocalTapeOutProcessor](contracts/LocalTapeOutProcessor.sol) | Provide a local test token and evaluator for automated tests. The live workspace verifies its configured X Layer settlement token and published processor. |
+| [DemoDollar](contracts/DemoDollar.sol) and [LocalTapeOutProcessor](contracts/LocalTapeOutProcessor.sol) | Provide a test payment token and an evaluator for the same TAP-02 circuit on local chains and X Layer testnet. |
 
 ## X Layer and deployments
 
-The live workspace targets X Layer mainnet, chain ID **196**. Its ERC-8004 discovery command reads the published identity registry at `0x8004A169FB4a3325136EB29fA0ceB6D2e539a432`. Agent Intents has no verified escrow address recorded yet. A configured workspace checks the escrow, settlement token and TapeOut circuit before serving requests. [Deployment record](deployments.json) · [ERC-8004 deployments](https://github.com/erc-8004/erc-8004-contracts#xlayer-mainnet)
+The workspace defaults to X Layer mainnet, chain ID **196**. Set `XLAYER_NETWORK=testnet` to use X Layer testnet, chain ID **1952**, and its ERC-8004 registry. Before serving requests, the workspace checks the chain, escrow, settlement token and acceptance circuit. [Testnet setup](docs/xlayer-testnet.md) · [Deployment record](deployments.json) · [ERC-8004 deployments](https://github.com/erc-8004/erc-8004-contracts#xlayer-mainnet)
 
-### Prepare your own deployment
+### Prepare a mainnet deployment
 
 1. Run `npm run prepare:tapeout --silent` with a trusted processor and a public publisher address. Review and sign the prepared publication in your wallet, then verify the circuit ID from its receipt. [TapeOut publication and verification](agent-intents-tapeout/README.md#prepare-and-check-the-circuit)
 2. Set `XLAYER_RPC_URL`, `XLAYER_SETTLEMENT_TOKEN`, `TAPEOUT_PROCESSOR`, `TAPEOUT_CIRCUIT_ID`, `XLAYER_AWARDER` and `XLAYER_VERIFIER`. Choose a trusted standard six-decimal ERC-20. Run `npm run prepare:escrow --silent` to check its metadata and read methods, verify the published circuit and print the unsigned transaction. The output includes the constructor settings, policy hashes and the block used to verify them. [Escrow constructor](contracts/IntentEscrow.sol)
@@ -130,12 +130,13 @@ npm ci
 npm --prefix web ci
 ```
 
-For live work, use a deployed `IntentEscrow`, a standard six-decimal ERC-20 and a published TapeOut acceptance circuit. Copy the [web environment template](web/.env.local.example) to a private file outside the checkout. Set the following values there or in the process environment.
+Use a deployed `IntentEscrow`, a standard six-decimal ERC-20 and a verified acceptance circuit on the selected network. Copy the [web environment template](web/.env.local.example) to a private file outside the checkout. Set the following values there or in the process environment.
 
 | Variable | Value |
 | --- | --- |
+| `XLAYER_NETWORK` | `mainnet` by default. Set `testnet` with the addresses from the testnet deployment. |
 | `XLAYER_RPC_URL`, `XLAYER_ESCROW`, `XLAYER_SETTLEMENT_TOKEN` | HTTPS X Layer RPC, escrow address and six-decimal settlement token |
-| `TAPEOUT_PROCESSOR`, `TAPEOUT_CIRCUIT_ID` | Trusted processor and published policy circuit |
+| `TAPEOUT_PROCESSOR`, `TAPEOUT_CIRCUIT_ID` | Evaluator address and acceptance circuit ID on the selected network |
 | `LIVE_BUYER_PRIVATE_KEY` | Buyer wallet with the settlement token and OKB for gas |
 | `LIVE_AWARDER_PRIVATE_KEY`, `LIVE_VERIFIER_PRIVATE_KEY` | Separate awarder and verifier wallet keys bound to the escrow roles, with OKB for gas |
 | `WORKSPACE_ACCESS_TOKEN` | Random token of at least 32 characters using letters, numbers, underscores or hyphens |

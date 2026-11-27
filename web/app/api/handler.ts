@@ -59,6 +59,8 @@ type Workspace = {
 };
 
 export function workspaceHandler({ chain, exchange, live, testFixtures, access, sessionId, assetBody }: Workspace): RequestListener {
+  const testnet = chain.processorSource === "xlayer-testnet";
+  const deployment = live ? (testnet ? chain.domain.chainId + "." : "") + chain.escrow + "." + chain.buyer.address : undefined;
   return async (request, response) => {
     const host = request.headers.host ?? "";
     response.setHeader("Cache-Control", "no-store");
@@ -84,6 +86,12 @@ export function workspaceHandler({ chain, exchange, live, testFixtures, access, 
         return json(response, 401, { error: "Sign in to the workspace as the operator." });
       }
     }
+    const expectedDeployment = request.headers["x-workspace-deployment"];
+    const operatorWrite = method === "POST" && (path === "/api/intents" || /^\/api\/intents\/0x[\da-f]{64}\/(?:review|refund)$/.test(path));
+    const requireDeployment = live && operatorWrite && (testnet || origin || request.headers["sec-fetch-mode"]);
+    if ((expectedDeployment !== undefined || requireDeployment) && expectedDeployment !== deployment) {
+      return json(response, 409, { error: "The workspace deployment changed. Reload this page before continuing." });
+    }
     const asset = assets[path as keyof typeof assets];
     if (method === "GET" && asset) {
       response.writeHead(200, { "Content-Type": asset[1] });
@@ -102,7 +110,7 @@ export function workspaceHandler({ chain, exchange, live, testFixtures, access, 
           ...(testFixtures ? { invoice, capability: invoiceCapability, samples: sampleWork, defaultChecklist, savesOnShutdown: Boolean(sessionId) } : {}),
           availability: exchange.availability,
           categories: categoryList, catalog: testFixtures ? catalog : catalog.filter(({ id }) => id !== invoiceCapability),
-          sessionId: live ? chain.escrow + "." + chain.buyer.address : sessionId,
+          sessionId: deployment ?? sessionId,
         });
       }
       if (method === "GET" && path === "/api/agents" && live) return json(response, 200, exchange.agents());

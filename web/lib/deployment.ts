@@ -3,12 +3,14 @@ import { createPublicClient, defineChain, encodeAbiParameters, getAddress, http,
 import type { Address, Hex, PublicClient } from "viem";
 import { z } from "zod";
 import { buildAcceptancePolicy, policyInput } from "../../agent-intents-tapeout/policy.ts";
-import deployments from "../../deployments.json" with { type: "json" };
 import { escrowAbi, tokenAbi } from "./contracts.ts";
+import { xLayerNetworkSchema, xLayerNetworks } from "./xlayer-rpc.ts";
+import type { XLayerNetwork } from "./xlayer-rpc.ts";
 
 export const deploymentAddress = z.string().refine((value) => isAddress(value) && !isAddressEqual(value, zeroAddress))
   .transform((value) => getAddress(value));
 export const settlementSchema = z.object({
+  XLAYER_NETWORK: xLayerNetworkSchema,
   XLAYER_RPC_URL: z.url({ protocol: /^https$/ }),
   XLAYER_SETTLEMENT_TOKEN: deploymentAddress,
   TAPEOUT_PROCESSOR: deploymentAddress,
@@ -16,7 +18,8 @@ export const settlementSchema = z.object({
 });
 export const deploymentSchema = settlementSchema.extend({ XLAYER_ESCROW: deploymentAddress });
 export const deploymentRolesSchema = z.object({ XLAYER_AWARDER: deploymentAddress, XLAYER_VERIFIER: deploymentAddress });
-export type SettlementConfig = Omit<z.output<typeof settlementSchema>, "XLAYER_RPC_URL">;
+export type SettlementConfig = Omit<z.output<typeof settlementSchema>, "XLAYER_RPC_URL" | "XLAYER_NETWORK">
+  & { XLAYER_NETWORK?: XLayerNetwork };
 export type DeploymentReader = Pick<PublicClient, "getChainId" | "getBlock" | "readContract">;
 export type DeploymentRoles = { awarder: Address; verifier: Address };
 
@@ -37,9 +40,10 @@ const tokenMetadataAbi = parseAbi(["function decimals() view returns (uint8)", "
 
 export class DeploymentCheckError extends Error {}
 
-export function connectXLayerRpc(rpcUrl: string) {
+export function connectXLayerRpc(rpcUrl: string, network: XLayerNetwork = "mainnet") {
+  const { chainId, network: name } = xLayerNetworks[network];
   const chain = defineChain({
-    id: deployments.chainId, name: "X Layer", nativeCurrency: { name: "OKB", symbol: "OKB", decimals: 18 },
+    id: chainId, name, testnet: network === "testnet", nativeCurrency: { name: "OKB", symbol: "OKB", decimals: 18 },
     rpcUrls: { default: { http: [rpcUrl] } },
   });
   const transport = http(undefined, { timeout: 15000, retryCount: 0 });
@@ -52,10 +56,11 @@ export async function readDeploymentValue<T>(label: string, operation: () => Pro
   catch { throw new DeploymentCheckError("Could not read " + label + "."); }
 }
 
-export async function readXLayerBlock(client: Pick<DeploymentReader, "getChainId" | "getBlock">) {
+export async function readXLayerBlock(client: Pick<DeploymentReader, "getChainId" | "getBlock">, network: XLayerNetwork = "mainnet") {
+  const expected = xLayerNetworks[network];
   const chainId = await readDeploymentValue("the RPC chain ID", () => client.getChainId());
-  if (chainId !== deployments.chainId) {
-    throw new DeploymentCheckError("Expected X Layer mainnet (" + deployments.chainId + "). RPC returned " + chainId + ".");
+  if (chainId !== expected.chainId) {
+    throw new DeploymentCheckError("Expected " + expected.network + " (" + expected.chainId + "). RPC returned " + chainId + ".");
   }
   const { number: blockNumber, hash: blockHash } = await readDeploymentValue("the latest X Layer block", () => client.getBlock({ blockTag: "latest" }));
   return { chainId, blockNumber, blockHash };
@@ -77,7 +82,7 @@ export async function verifyXLayerSettlement(client: DeploymentReader, config: S
   if (isAddressEqual(roles.awarder, roles.verifier)) {
     throw new DeploymentCheckError("Use separate expected awarder and verifier addresses.");
   }
-  const block = await readXLayerBlock(client);
+  const block = await readXLayerBlock(client, config.XLAYER_NETWORK);
   const { blockNumber } = block;
   const { XLAYER_SETTLEMENT_TOKEN: token, TAPEOUT_PROCESSOR: processor, TAPEOUT_CIRCUIT_ID: circuitId } = config;
   const policy = buildAcceptancePolicy();
