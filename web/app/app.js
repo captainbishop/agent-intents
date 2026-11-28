@@ -8,6 +8,7 @@ const jobHistory = $("job-history");
 const agentDirectory = $("agent-directory");
 const agentEditor = $("agent-editor");
 const agentForm = $("agent-form");
+const registrySearch = $("registry-search");
 let routePending = false;
 let proposal;
 let draftRequestId;
@@ -36,6 +37,9 @@ let poolRevision = 0;
 let listedAgents = new Map();
 let editingAgent;
 let savingAgent = false;
+let registrySelection;
+let registryResults = new Map();
+let registryRequest;
 
 const phases = {
   funding: ["Confirming escrow", "active", -1],
@@ -150,17 +154,22 @@ function focusAgentAction(wallet) {
   (edit ?? $("agent-add")).focus();
 }
 
-function showAgentEditor(agent) {
+function showAgentEditor(agent, selection) {
   editingAgent = agent;
+  registrySelection = selection;
   const wallet = $("agent-wallet");
-  wallet.value = agent?.wallet ?? "";
-  wallet.readOnly = Boolean(agent);
+  wallet.value = agent?.wallet ?? selection?.wallet ?? "";
+  wallet.readOnly = Boolean(agent || selection);
+  const note = $("agent-registration-note");
+  note.hidden = !selection;
+  note.textContent = selection ? "Registry ID #" + selection.id + ". Choose the tasks to approve for this wallet." : "";
   const allowed = new Set(agent?.capabilities.map(({ id }) => id));
   for (const input of $("agent-capability-options").querySelectorAll("input")) input.checked = allowed.has(input.value);
   setError(undefined, "agent-capabilities-error");
   setAgentRemoval(false);
   agentEditor.showModal();
   if (agent) $("agent-capability-options").querySelector("input:checked")?.focus();
+  else if (selection) $("agent-capability-options").querySelector("input")?.focus();
   else wallet.focus();
 }
 
@@ -186,6 +195,7 @@ async function saveAgent(event) {
     return;
   }
   const previous = editingAgent?.capabilities.map(({ id }) => id) ?? [];
+  const identity = registrySelection && !removing ? { id: registrySelection.id, owner: registrySelection.owner } : undefined;
   const save = $("agent-save");
   const label = save.textContent;
   savingAgent = true;
@@ -193,7 +203,7 @@ async function saveAgent(event) {
   save.textContent = removing ? "Removing…" : "Saving…";
   setError(undefined, "agent-editor-error");
   try {
-    const agents = await api("/api/agents/" + wallet, { ...post({ capabilities, previous }), method: "PUT" });
+    const agents = await api("/api/agents/" + wallet, { ...post({ capabilities, previous, identity }), method: "PUT" });
     poolRevision++;
     renderAgentList(agents);
     agentEditor.close();
@@ -205,6 +215,84 @@ async function saveAgent(event) {
     for (const control of agentForm.querySelectorAll("button, input")) control.disabled = false;
     save.textContent = label;
     if (agentEditor.open) save.focus();
+  }
+}
+
+async function findRegistryAgents(event) {
+  event.preventDefault();
+  if (registryRequest) return;
+  const field = $("registry-query");
+  const query = field.value.trim();
+  if (!query) {
+    $("registry-status").textContent = "Enter a name, skill or registry ID.";
+    field.focus();
+    return;
+  }
+  const request = new AbortController();
+  registryRequest = request;
+  const button = $("registry-submit");
+  const status = $("registry-status");
+  const list = $("registry-results");
+  button.disabled = true;
+  field.readOnly = true;
+  list.hidden = true;
+  list.replaceChildren();
+  registryResults.clear();
+  status.textContent = "Searching the registry…";
+  try {
+    const { agents, block, unavailable } = await api("/api/agents/discover", { ...post({ query }), signal: request.signal });
+    if (request.signal.aborted || !registrySearch.open) return;
+    registryResults = new Map(agents.map((agent) => [agent.id, agent]));
+    if (agents.length) {
+      status.textContent = agents.length + (agents.length === 1 ? " registration checked" : " registrations checked") + " at block " + block + "." +
+        (unavailable ? " Couldn’t check " + unavailable + " other " + (unavailable === 1 ? "match." : "matches.") : "");
+    } else {
+      status.textContent = unavailable ? "Couldn’t verify the registrations. Try again." :
+        /^\d+$/.test(query) ? "No registration found for that ID on this network." :
+        block ? "The indexed matches no longer have a registration on this network." : "No indexed matches. Try another term or enter a registry ID.";
+    }
+    list.innerHTML = agents.map(({ id, name, owner, wallet }) => '<li><div class="registry-result-heading"><strong><bdi>' +
+      escape(name ?? "Agent #" + id) + "</bdi></strong>" + (name ? "<small>#" + escape(id) + "</small>" : "") +
+      "</div><dl>" + value("Registry owner", owner) + value("Registered wallet", wallet ?? "No wallet set") + "</dl>" +
+      (wallet ? '<button type="button" class="secondary" data-registry-id="' + escape(id) + '">Review wallet</button>' : "") + "</li>").join("");
+    list.hidden = !agents.length;
+  } catch (error) {
+    if (!request.signal.aborted) status.textContent = error.message || "Search failed. Try again.";
+  } finally {
+    registryRequest = undefined;
+    button.disabled = false;
+    field.readOnly = false;
+    if (request.signal.aborted) status.textContent = "";
+  }
+}
+
+function closeRegistrySearch() {
+  registryRequest?.abort();
+  registrySearch.close();
+}
+
+async function reviewRegistryWallet(event) {
+  const button = event.target.closest("[data-registry-id]");
+  const id = button?.dataset.registryId;
+  const selected = registryResults.get(id);
+  if (registryRequest || !selected?.wallet) return;
+  const request = new AbortController();
+  registryRequest = request;
+  button.disabled = true;
+  try {
+    const agents = await api("/api/agents", { signal: request.signal });
+    if (request.signal.aborted || !registrySearch.open || registryResults.get(id) !== selected) return;
+    poolRevision++;
+    renderAgentList(agents);
+    closeRegistrySearch();
+    showAgentEditor(listedAgents.get(selected.wallet), selected);
+  } catch {
+    if (!request.signal.aborted && registryResults.get(id) === selected) {
+      $("registry-status").textContent = "Couldn’t check wallet approval. Try again.";
+    }
+  } finally {
+    button.disabled = false;
+    registryRequest = undefined;
   }
 }
 
@@ -1016,6 +1104,28 @@ try {
       '<label class="agent-option"><input type="checkbox" name="capability" value="' + escape(id) + '">' + escape(title) + "</label>",
     ).join("");
     $("agent-add").addEventListener("click", () => showAgentEditor());
+    $("registry-open").addEventListener("click", () => {
+      registrySearch.showModal();
+      $("registry-query").focus();
+    });
+    $("registry-close").addEventListener("click", closeRegistrySearch);
+    registrySearch.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && !event.isComposing) {
+        event.preventDefault();
+        closeRegistrySearch();
+      }
+    });
+    registrySearch.addEventListener("cancel", () => registryRequest?.abort());
+    registrySearch.addEventListener("close", () => {
+      if (!registrySearch.open && !agentEditor.open) $("registry-open").focus();
+    });
+    $("registry-query").addEventListener("input", () => {
+      registryResults.clear();
+      $("registry-results").hidden = true;
+      $("registry-status").textContent = "";
+    });
+    $("registry-form").addEventListener("submit", findRegistryAgents);
+    $("registry-results").addEventListener("click", reviewRegistryWallet);
     $("agent-list").addEventListener("click", (event) => {
       const wallet = event.target.closest("[data-edit-agent]")?.dataset.editAgent;
       if (wallet && listedAgents.has(wallet)) showAgentEditor(listedAgents.get(wallet));
@@ -1034,11 +1144,15 @@ try {
     $("agent-capability-options").addEventListener("change", () => setError(undefined, "agent-capabilities-error"));
     agentForm.addEventListener("submit", saveAgent);
     agentEditor.addEventListener("cancel", (event) => { if (savingAgent) event.preventDefault(); });
-    agentEditor.addEventListener("close", () => focusAgentAction(editingAgent?.wallet));
+    agentEditor.addEventListener("close", () => {
+      if (registrySelection) $("registry-open").focus();
+      else focusAgentAction(editingAgent?.wallet);
+    });
   }
   setInterval(() => void refreshHistory(), 2500);
   const onFork = config.processorSource === "xlayer-fork";
   const onTestnet = config.processorSource === "xlayer-testnet";
+  if (onTestnet) $("registry-title").textContent = "Find agents on X Layer testnet";
   $("environment-label").textContent = onTestnet ? "X Layer testnet" : live ? "X Layer" : onFork ? "X Layer fork test" : "Integration test";
   $("network-chain").textContent = onTestnet ? "X Layer testnet · TAP-02" : live || onFork ? "X Layer · TapeOut" : "Chain " + config.chainId + " · TAP-02";
   $("network-data").innerHTML = address("Escrow address", config.escrow) +

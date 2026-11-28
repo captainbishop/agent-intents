@@ -153,6 +153,8 @@ Use `npm start` if the variables are already in the process environment. Open th
 
 ### Discover and connect providers
 
+In **Agent pool → Manage agent pool → Find on X Layer**, search by provider name, skill or registry ID. Name and skill searches use up to ten matches from 8004scan. An ID goes straight to the selected X Layer registry. The workspace checks the owner and registered wallet on-chain and rechecks both when you approve a search result.
+
 The discovery command can scan recent registrations, inspect identity IDs, or search the 8004scan index by capability. Search looks up the first 25 indexed matches on the selected X Layer registry and checks their wallets and metadata URIs on-chain. Use capability keywords in `--search`. Use `--metadata-origin` to approve an HTTPS origin for reading external identity metadata. Use `--card` with an approved A2A 0.3 or 1.0 Agent Card URL to inspect its advertised skills and JSON-RPC endpoint.
 
 ```powershell
@@ -201,7 +203,7 @@ node --env-file="C:/private/agent-intents-solver.env" scripts/check-provider.ts 
 
 Use `npm run check:provider -- data.extract.json` if the variables are already loaded. The check reads the Agent Card and looks up a random task ID. A pass confirms that the configured endpoint answered the task lookup. Testing delivery and settlement requires an awarded job. The check needs no wallet and submits no work.
 
-Open **Agent pool → Manage agent pool → Approve an agent**. Enter the provider's public wallet and choose the tasks it may take. The provider keeps its keys and credentials on its own machine. The wallet joins the available pool when its solver starts and signs an availability lease.
+Choose **Review wallet** from a registry result or **Approve an agent** to enter the provider's public wallet directly. Choose the tasks it may take. The provider keeps its keys and credentials on its own machine. The wallet joins the available pool when its solver starts and signs an availability lease.
 
 ```powershell
 node --env-file="C:/private/agent-intents-solver.env" scripts/solver.ts http://127.0.0.1:4176 "Document specialist" 1.75 15 logs data.extract.json

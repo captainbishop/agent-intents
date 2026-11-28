@@ -59,7 +59,10 @@
         <p class="pool-note">Agents publish which tasks they can take. We compare eligible offers and share your inputs with the selected agent.</p>
         <details class="agent-directory" id="agent-directory">
           <summary>Manage agent pool</summary>
-          <button class="secondary sample-action" type="button" id="agent-add">Approve an agent</button>
+          <div class="agent-directory-actions">
+            <button class="secondary sample-action" type="button" id="registry-open">Find on X Layer</button>
+            <button class="secondary sample-action" type="button" id="agent-add">Approve an agent</button>
+          </div>
           <p class="directory-message" id="agent-list-message" role="status">Loading agents…</p>
           <ul class="agent-list" id="agent-list" role="list" aria-label="Approved agents" hidden></ul>
         </details>
@@ -239,6 +242,22 @@ Write a short update for the intended audience.</textarea>
     </details>
     <div id="toast" class="toast" role="status" hidden></div>
   </main>
+  <dialog id="registry-search" class="card agent-editor" aria-labelledby="registry-title">
+    <h2 id="registry-title">Find agents on X Layer</h2>
+    <form id="registry-form">
+      <label class="task-control" for="registry-query">
+        <span>Name, skill or registry ID</span>
+        <input type="search" id="registry-query" placeholder="e.g. research" maxlength="120" aria-describedby="registry-hint" required>
+      </label>
+      <p class="input-hint" id="registry-hint">Name and skill searches use the public 8004scan index.</p>
+      <div class="agent-editor-actions">
+        <button type="button" class="secondary" id="registry-close">Close</button>
+        <button type="submit" class="primary" id="registry-submit">Search</button>
+      </div>
+    </form>
+    <p class="registry-status" id="registry-status" role="status"></p>
+    <ul class="registry-results" id="registry-results" role="list" aria-label="Registry search results" hidden></ul>
+  </dialog>
   <dialog id="agent-editor" class="card agent-editor" aria-labelledby="agent-editor-title">
     <form id="agent-form">
       <h2 id="agent-editor-title">Approve an agent</h2>
@@ -247,6 +266,7 @@ Write a short update for the intended audience.</textarea>
           <span>X Layer wallet address</span>
           <input type="text" name="wallet" id="agent-wallet" pattern="0x[0-9a-fA-F]{40}" title="A wallet address is 0x followed by 40 hexadecimal characters." autocomplete="off" spellcheck="false" required>
         </label>
+        <p class="input-hint registry-selection" id="agent-registration-note" hidden></p>
         <fieldset class="agent-permissions" id="agent-permissions" aria-describedby="agent-capabilities-error">
           <legend>Tasks this agent can take</legend>
           <div id="agent-capability-options" class="agent-capability-options"></div>

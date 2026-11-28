@@ -128,7 +128,8 @@ h1 { margin: 0; font: 720 clamp(39px, 5.3vw, 76px)/1 var(--display); letter-spac
 .agent-capabilities li { display: flex; justify-content: space-between; gap: 6px 12px; flex-wrap: wrap; padding-block: 3px; font-size: 13px; }
 .agent-connection, .directory-message { color: #c0cbb9; font-size: 13px; }
 .agent-connection.connected { color: #d7f65e; }
-.agent-directory > .sample-action { margin: 0 0 12px; }
+.agent-directory-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.agent-directory-actions .sample-action { flex: 1 1 auto; min-width: max-content; width: auto; margin: 0; }
 .agent-directory .agent-edit { width: auto; margin: 7px 0 0; }
 .agent-editor { width: min(32rem, calc(100% - 24px)); max-height: calc(100dvh - 24px); margin: auto; color: var(--ink); overflow: auto; }
 .agent-editor::backdrop { background: #172016a6; }
@@ -143,6 +144,17 @@ h1 { margin: 0; font: 720 clamp(39px, 5.3vw, 76px)/1 var(--display); letter-spac
 .agent-editor-actions .primary { width: auto; min-height: 44px; }
 .agent-editor-actions .agent-remove { margin-inline-end: auto; color: #9c3a29; }
 .agent-remove-note { font-size: 15px; line-height: 1.55; color: var(--muted); }
+.registry-status { margin: 15px 0 0; font-size: 14px; line-height: 1.5; color: var(--muted); }
+.registry-status:empty { display: none; }
+.registry-results { list-style: none; margin: 12px 0 0; padding: 0; }
+.registry-results li { padding-block: 12px; border-top: 1px solid var(--line); }
+.registry-result-heading { display: flex; gap: 4px 10px; align-items: baseline; flex-wrap: wrap; overflow-wrap: anywhere; }
+.registry-result-heading small { color: var(--muted); }
+.registry-results dl { margin: 7px 0 0; font-size: 13px; }
+.registry-results dl div { display: block; padding: 3px 0 5px; }
+.registry-results dd { margin: 1px 0 0; text-align: start; overflow-wrap: anywhere; }
+.registry-results button { margin-top: 7px; }
+.registry-selection { margin: -4px 0 13px; }
 .next-step, .activity-card { margin-top: clamp(28px, 5vh, 54px); }
 #clarification, .activity-card { max-width: 860px; margin-inline: auto; }
 .confirmation-grid { display: grid; grid-template-columns: minmax(0, 1.06fr) minmax(0, .94fr); gap: 24px; align-items: start; }

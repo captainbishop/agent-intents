@@ -12,6 +12,8 @@ import { catalog, categoryList, defaultChecklist } from "../../lib/catalog.ts";
 import { interpretIntent, routeRequestSchema } from "../../lib/routing.ts";
 import { handoffSchema } from "../../lib/handoff.ts";
 import { deploymentAddress } from "../../lib/deployment.ts";
+import { agentIdSchema, discoverAgents, discoveryQuery } from "../../lib/registry.ts";
+import { xLayerNetworks } from "../../lib/xlayer-rpc.ts";
 
 const requestSchema = z.object({
   scenario: scenarioSchema.optional(),
@@ -25,7 +27,12 @@ const requestSchema = z.object({
 const draftRequestSchema = requestSchema.pick({ maxFee: true, minutes: true, selection: true, requestId: true })
   .required({ requestId: true }).extend({ brief: handoffSchema });
 const liveCapabilities = z.array(capabilitySchema.exclude([invoiceCapability])).max(capabilities.length - 1);
-const approvalSchema = z.object({ capabilities: liveCapabilities, previous: liveCapabilities }).strict();
+const approvalSchema = z.object({
+  capabilities: liveCapabilities,
+  previous: liveCapabilities,
+  identity: z.object({ id: agentIdSchema, owner: deploymentAddress }).strict().optional(),
+}).strict();
+const discoverySchema = z.object({ query: discoveryQuery }).strict();
 
 const assets = {
   "/": ["index.html", "text/html; charset=utf-8"],
@@ -67,6 +74,8 @@ type Workspace = {
 export function workspaceHandler({ chain, exchange, live, testFixtures, providersOnly = false, access, sessionId, assetBody }: Workspace): RequestListener {
   const testnet = chain.processorSource === "xlayer-testnet";
   const deployment = live ? (testnet ? chain.domain.chainId + "." : "") + chain.escrow + "." + chain.buyer.address : undefined;
+  const registryNetwork = chain.domain.chainId === xLayerNetworks.testnet.chainId ? "testnet" :
+    chain.domain.chainId === xLayerNetworks.mainnet.chainId ? "mainnet" : undefined;
   return async (request, response) => {
     const host = request.headers.host ?? "";
     response.setHeader("Cache-Control", "no-store");
@@ -95,8 +104,9 @@ export function workspaceHandler({ chain, exchange, live, testFixtures, provider
     }
     const expectedDeployment = request.headers["x-workspace-deployment"];
     const approvalPath = method === "PUT" && /^\/api\/agents\/([^/]+)$/.exec(path);
+    const discoveryPath = method === "POST" && path === "/api/agents/discover";
     const operatorWrite = method === "POST" && (path === "/api/intents" || /^\/api\/intents\/0x[\da-f]{64}\/(?:review|refund|draft)$/.test(path));
-    const requireDeployment = live && (approvalPath || (operatorWrite && (testnet || origin || request.headers["sec-fetch-mode"])));
+    const requireDeployment = live && (approvalPath || discoveryPath || (operatorWrite && (testnet || origin || request.headers["sec-fetch-mode"])));
     if ((expectedDeployment !== undefined || requireDeployment) && expectedDeployment !== deployment) {
       return json(response, 409, { error: "The workspace deployment changed. Reload this page before continuing." });
     }
@@ -124,11 +134,27 @@ export function workspaceHandler({ chain, exchange, live, testFixtures, provider
         });
       }
       if (method === "GET" && path === "/api/agents" && live) return json(response, 200, exchange.agents());
+      if (discoveryPath && live && access && registryNetwork) {
+        const input = discoverySchema.safeParse(await readJson(request).catch(() => undefined));
+        if (!input.success) return json(response, 400, { error: "Enter a name, skill or valid registry ID." });
+        const result = await discoverAgents(chain.publicClient, registryNetwork, input.data.query).catch(() => undefined);
+        if (!result) return json(response, 503, { error: "Agent search is unavailable. Try again or enter a provider wallet directly." });
+        return json(response, 200, result);
+      }
       if (approvalPath && live && access) {
         const wallet = deploymentAddress.safeParse(approvalPath[1]);
         if (!wallet.success) return json(response, 400, { error: "Enter a valid provider wallet address." });
         const input = approvalSchema.safeParse(await readJson(request).catch(() => undefined));
         if (!input.success) return json(response, 400, { error: "Choose capabilities from the live workspace." });
+        const identity = input.data.identity;
+        if (identity && input.data.capabilities.length) {
+          const result = registryNetwork && await discoverAgents(chain.publicClient, registryNetwork, identity.id.toString()).catch(() => undefined);
+          if (!result || result.unavailable) return json(response, 503, { error: "The workspace couldn’t recheck this registration. Try again." });
+          const [registered] = result.agents;
+          if (registered?.wallet !== wallet.data || registered?.owner !== identity.owner) {
+            return json(response, 409, { error: "This agent’s registration changed. Look it up again before approving it." });
+          }
+        }
         const saved = exchange.setApproval(wallet.data, input.data.capabilities, input.data.previous);
         if (saved === "saved") return json(response, 200, exchange.agents());
         if (saved === "conflict") return json(response, 409, { error: "Agent access changed. Reopen the editor to see the latest access." });
