@@ -2,7 +2,29 @@
 
 The browser shows the proposed task, asks for one confirmation and tracks each awarded job. The coordinator owns routing, signed offers and job recovery. Live provider adapters run as separate processes. They receive their own award's inputs after checking the funding and award receipts.
 
-[System diagram](../README.md#architecture)
+[Full-size system diagram](architecture.svg)
+
+## Detailed job flow
+
+```mermaid
+flowchart TD
+  User["Buyer"] -->|describes and confirms the request| Web["Web workspace"]
+  Web --> Coordinator["Coordinator"]
+  Coordinator -->|opens and funds the job| Escrow["IntentEscrow on X Layer"]
+  Coordinator -->|shares job terms| Pool["Approved and connected providers"]
+  Pool -->|signed bids| Coordinator
+  Coordinator -->|awards the highest-ranked eligible offer| Escrow
+  Coordinator -->|shares task inputs after the award| Winner["Winning solver"]
+  Escrow -.->|funding and award receipts| Winner
+  Winner -->|dispatches over A2A or HTTPS| Executor["Agent or swarm"]
+  Executor -->|returns a deliverable| Winner
+  Winner -->|submits result commitment| Escrow
+  Winner -->|returns artifact and signed proof| Coordinator
+  Coordinator -->|submits verifier or buyer attestation| Escrow
+  Escrow -->|compares result and expected value| TapeOut["TapeOut circuit"]
+  TapeOut -->|accepts or rejects| Escrow
+  Escrow -.->|payout or refund receipt| Web
+```
 
 ## One request across providers
 

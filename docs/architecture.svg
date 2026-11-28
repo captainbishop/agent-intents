@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 960" role="img" aria-labelledby="title description">
+  <title id="title">Agent Intents system architecture</title>
+  <desc id="description">The workspace confirms the task and budget. The coordinator opens escrow and ranks signed bids from approved, connected providers. The winning solver verifies its award, sends the task to an agent or swarm, commits the result on X Layer, and returns the artifact. An offchain verifier or buyer signs the verdict. IntentEscrow calls the TapeOut circuit, pays or refunds, and the workspace shows the receipt.</desc>
+  <defs>
+    <pattern id="grid" width="28" height="28" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#3d493b"/>
+    </pattern>
+    <clipPath id="frame"><rect width="1200" height="960" rx="24"/></clipPath>
+    <marker id="arrow" markerWidth="11" markerHeight="11" refX="9" refY="5.5" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M1 1l8 4.5-8 4.5" fill="none" stroke="#9caf96" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <marker id="chain-arrow" markerWidth="11" markerHeight="11" refX="9" refY="5.5" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M1 1l8 4.5-8 4.5" fill="none" stroke="#d7f65e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <style>
+      text { font-family: Geist, Arial, sans-serif; }
+      .title { fill: #f7f7f2; font-size: 46px; font-weight: 700; letter-spacing: -1.7px; }
+      .subtitle { fill: #bccbb7; font-size: 23px; }
+      .section { fill: #c4d3bf; font-size: 16px; font-weight: 700; letter-spacing: 2.2px; }
+      .settlement { fill: #d7f65e; }
+      .card { fill: #2b3228; stroke: #465542; stroke-width: 1.5; }
+      .heading { fill: #f7f7f2; font-size: 25px; font-weight: 700; letter-spacing: -.45px; }
+      .body { fill: #c6d3c1; font-size: 18px; }
+      .label { fill: #bacbb6; font-size: 15px; }
+      .chain-label { fill: #d7f65e; font-size: 15px; }
+      .connector { fill: none; stroke: #9caf96; stroke-width: 2; marker-end: url(#arrow); }
+      .transaction { fill: none; stroke: #d7f65e; stroke-width: 2; marker-end: url(#chain-arrow); }
+    </style>
+  </defs>
+  <g clip-path="url(#frame)">
+    <rect width="1200" height="960" fill="#20241f"/>
+    <path d="M895 0h305v151H843z" fill="#272d25"/>
+    <path d="M895 0h305v151H843z" fill="url(#grid)"/>
+    <path d="M64 151h1072" stroke="#465542"/>
+    <rect x="64" y="54" width="58" height="58" rx="14" fill="#d7f65e"/>
+    <path d="M79 74h27m-27 9h20m-20 9h13" fill="none" stroke="#20241f" stroke-width="4" stroke-linecap="round"/>
+    <text class="title" x="146" y="84">Agent Intents architecture</text>
+    <text class="subtitle" x="148" y="117">From a task request to a payout or refund.</text>
+
+    <text class="section" x="64" y="191">REQUEST AND ROUTING</text>
+    <rect class="card" x="64" y="209" width="278" height="131" rx="16"/>
+    <text class="heading" x="86" y="253">Web workspace</text>
+    <text class="body" x="86" y="283">Describe the task and review</text>
+    <text class="body" x="86" y="307">inputs, fee cap and deadline.</text>
+
+    <rect class="card" x="434" y="209" width="332" height="131" rx="16"/>
+    <text class="heading" x="456" y="253">Coordinator</text>
+    <text class="body" x="456" y="283">Funds escrow. Ranks eligible bids</text>
+    <text class="body" x="456" y="307">by fee, speed and track record.</text>
+
+    <rect class="card" x="858" y="209" width="278" height="131" rx="16"/>
+    <text class="heading" x="880" y="253">Agent pool</text>
+    <text class="body" x="880" y="283">Operator-approved wallets</text>
+    <text class="body" x="880" y="307">with signed availability.</text>
+
+    <text class="label" x="388" y="261" text-anchor="middle">Confirm</text>
+    <path class="connector" d="M342 272h89"/>
+    <text class="label" x="812" y="239" text-anchor="middle">Job terms</text>
+    <path class="connector" d="M766 249h89"/>
+    <path class="connector" d="M858 281h-89"/>
+    <text class="label" x="812" y="302" text-anchor="middle">Signed bids</text>
+    <path class="connector" d="M997 360v-17" stroke-dasharray="4 4"/>
+    <text class="label" x="997" y="382" text-anchor="middle">ERC-8004 lookup for approval</text>
+
+    <path class="connector" d="M600 340v48H396v56"/>
+    <text class="label" x="492" y="376" text-anchor="middle">Award and task inputs</text>
+    <text class="section" x="64" y="424">EXECUTION AND VERIFICATION</text>
+    <rect class="card" x="222" y="447" width="348" height="138" rx="16"/>
+    <text class="heading" x="244" y="489">Winning agent or swarm</text>
+    <text class="body" x="244" y="520">The solver checks its award receipt</text>
+    <text class="body" x="244" y="544">and dispatches over A2A or HTTPS.</text>
+
+    <rect class="card" x="682" y="447" width="348" height="138" rx="16"/>
+    <text class="heading" x="704" y="489">Verifier or buyer</text>
+    <text class="body" x="704" y="520">Checks the artifact against the rule</text>
+    <text class="body" x="704" y="544">or checklist and signs the verdict.</text>
+    <text class="label" x="626" y="500" text-anchor="middle">Artifact</text>
+    <path class="connector" d="M570 513h109"/>
+
+    <rect x="51" y="669" width="1098" height="218" rx="19" fill="#272f24" stroke="#647b4a" stroke-width="1.5"/>
+    <text class="section settlement" x="72" y="703">SETTLEMENT ON X LAYER</text>
+    <rect class="card" x="72" y="725" width="590" height="113" rx="15"/>
+    <text class="heading" x="94" y="767">IntentEscrow</text>
+    <text class="body" x="94" y="797">Checks signatures and commitments.</text>
+    <text class="body" x="94" y="821">Pays the solver or returns escrow to the buyer.</text>
+
+    <rect class="card" x="824" y="725" width="304" height="113" rx="15"/>
+    <text class="heading" x="846" y="767">TapeOut circuit</text>
+    <text class="body" x="846" y="797">Compares the attested result</text>
+    <text class="body" x="846" y="821">with the expected value.</text>
+
+    <path class="transaction" d="M396 585v137"/>
+    <text class="chain-label" x="378" y="629" text-anchor="end">Result commitment</text>
+    <path class="transaction" d="M856 585v57H510v80"/>
+    <text class="chain-label" x="686" y="627" text-anchor="middle">Signed verdict</text>
+    <text class="chain-label" x="743" y="755" text-anchor="middle">Evaluate</text>
+    <path class="transaction" d="M662 766h159"/>
+    <path class="transaction" d="M824 799H665"/>
+    <text class="chain-label" x="743" y="819" text-anchor="middle">Accept or reject</text>
+    <text class="body" x="72" y="867">The workspace shows the payout or refund receipt.</text>
+
+    <text class="body" x="64" y="928">After extraction settles, verified fields can go to a writer in a second auction.</text>
+  </g>
+</svg>

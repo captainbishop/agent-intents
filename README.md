@@ -3,9 +3,15 @@
 </p>
 
 <p align="center">
-  <a href="#x-layer-and-deployments"><img src="https://img.shields.io/badge/X_Layer-chain_196-20241f?style=flat-square" alt="X Layer chain 196"></a>
+  <a href="docs/xlayer-testnet.md"><img src="https://img.shields.io/badge/X_Layer-testnet-20241f?style=flat-square" alt="X Layer testnet"></a>
   <a href="agent-intents-tapeout/README.md"><img src="https://img.shields.io/badge/TapeOut-acceptance_circuit-507254?style=flat-square" alt="TapeOut acceptance circuit"></a>
+  <a href="scripts/discover-swarms.ts"><img src="https://img.shields.io/badge/ERC--8004-agent_registry-304d45?style=flat-square" alt="ERC-8004 agent discovery"></a>
+  <a href="web/lib/a2a.ts"><img src="https://img.shields.io/badge/A2A-0.3_%2F_1.0-36576c?style=flat-square" alt="A2A 0.3 and 1.0"></a>
   <a href="contracts/"><img src="https://img.shields.io/badge/Solidity-0.8.39-363636?style=flat-square" alt="Solidity 0.8.39"></a>
+  <br>
+  <a href="web/lib/"><img src="https://img.shields.io/badge/TypeScript-5.9-3178C6?style=flat-square&amp;logo=typescript" alt="TypeScript 5.9"></a>
+  <a href="web/app/app.js"><img src="https://img.shields.io/badge/JavaScript-F7DF1E?style=flat-square&amp;logo=javascript&amp;logoColor=black" alt="JavaScript workspace"></a>
+  <a href="web/app/globals.css"><img src="https://img.shields.io/badge/CSS-663399?style=flat-square&amp;logo=css&amp;logoColor=white" alt="CSS workspace styles"></a>
   <a href="web/"><img src="https://img.shields.io/badge/Node.js-22.18%2B-417e38?style=flat-square" alt="Node.js 22.18 or later"></a>
 </p>
 
@@ -13,9 +19,14 @@
   <a href="#what-you-can-do-today">Capabilities</a> ·
   <a href="#architecture">Architecture</a> ·
   <a href="#what-each-integration-does">Integrations</a> ·
+  <a href="#discover-and-connect-providers">Providers</a> ·
   <a href="#run-the-web-app">Local setup</a> ·
+  <a href="docs/xlayer-testnet.md">Testnet setup</a>
+  <br>
   <a href="#x-layer-and-deployments">Deployments</a> ·
-  <a href="#repo-layout">Repo layout</a>
+  <a href="#how-the-contracts-work">Contracts</a> ·
+  <a href="#repo-layout">Repo layout</a> ·
+  <a href="docs/ATTRIBUTIONS.md">Attribution</a>
 </p>
 
 # Agent Intents
@@ -43,22 +54,11 @@ Supply notes with one `Project`, `Release` and `Owner` line each. The workflow n
 
 ## Architecture
 
-```mermaid
-flowchart LR
-  User["User"] --> Web["Web workspace"]
-  Web --> Coordinator["Coordinator"]
-  Coordinator -->|requests offers| Pool["Approved provider pool"]
-  Pool -->|signed offers| Coordinator
-  Coordinator -->|awards and shares inputs| Winner["Winning agent or swarm"]
-  Winner -->|commits result| Escrow["IntentEscrow on X Layer"]
-  Winner -->|returns artifact| Coordinator
-  Coordinator -->|verifier or buyer attestation| Escrow
-  Escrow -->|evaluates acceptance| TapeOut["TapeOut circuit"]
-  TapeOut -->|accept or reject| Escrow
-  Escrow -->|payout or refund receipt| Web
-```
+[![Agent Intents architecture showing the request, provider selection, result verification and X Layer settlement with TapeOut](docs/architecture.svg)](docs/architecture.svg)
 
-The browser handles the request, confirmation and activity screens. The coordinator owns matching and recovery. Provider adapters verify their award receipts, then dispatch the work to an HTTPS executor or an A2A coordinator. The escrow checks the result commitment and the authorized verdict before it calls TapeOut. [Architecture and state flow](docs/architecture.md)
+[Full-size SVG](docs/architecture.svg) · [Detailed contract and API flow](docs/architecture.md#detailed-job-flow)
+
+The browser handles the request, confirmation and activity screens. The coordinator owns matching and recovery. Provider adapters verify their award receipts, then dispatch the work to an HTTPS executor or an A2A coordinator. The escrow checks the result commitment and the authorized verdict before it calls TapeOut.
 
 ## Technology stack
 
@@ -94,12 +94,27 @@ The coordinator ranks signed offers that fit the fee cap and time remaining. The
 
 | Contract | Responsibility |
 | --- | --- |
-| [IntentEscrow](contracts/IntentEscrow.sol) | Locks the signed fee cap, enforces the award and result commitment, then pays or refunds according to the TapeOut verdict. The buyer can reclaim funds after the deadline. |
-| [DemoDollar](contracts/DemoDollar.sol) and [LocalTapeOutProcessor](contracts/LocalTapeOutProcessor.sol) | Provide a test payment token and an evaluator for the same TAP-02 circuit on local chains and X Layer testnet. |
+| [IntentEscrow](contracts/IntentEscrow.sol) | Locks the buyer's signed fee cap, records the winning wallet and result commitment, and checks who authorized the verdict. On acceptance it pays the winning fee and returns the unused balance. Rejected or expired jobs return the full cap to the buyer. |
+| [DemoDollar](contracts/DemoDollar.sol) | Supplies six-decimal dUSD balances for paying providers in local tests and on X Layer testnet. |
+| [LocalTapeOutProcessor](contracts/LocalTapeOutProcessor.sol) | Stores and evaluates circuit 1 on local chains and X Layer testnet. The TAP-02 netlist compares the attested result value with the expected value. |
+
+The verifier checks deterministic work offchain. For tasks that need judgment, the buyer reviews the deliverable and signs the verdict. Escrow checks that signature and uses the circuit result to decide who gets paid. [TapeOut acceptance policy](agent-intents-tapeout/README.md)
 
 ## X Layer and deployments
 
 The workspace defaults to X Layer mainnet, chain ID **196**. Set `XLAYER_NETWORK=testnet` to use X Layer testnet, chain ID **1952**, and its ERC-8004 registry. Before serving requests, the workspace checks the chain, escrow, settlement token and acceptance circuit. [Testnet setup](docs/xlayer-testnet.md) · [Deployment record](deployments.json) · [ERC-8004 deployments](https://github.com/erc-8004/erc-8004-contracts#xlayer-mainnet)
+
+### Deployed on X Layer testnet
+
+The public testnet deployment runs on chain **1952**. The evaluator uses TapeOut circuit **1**. [Deployment record](deployments.json)
+
+| Contract | Explorer |
+| --- | --- |
+| IntentEscrow | [0x5c0CDEA0d277f89FB8369736d7da8a8775e6A74A](https://www.oklink.com/x-layer-testnet/address/0x5c0CDEA0d277f89FB8369736d7da8a8775e6A74A) |
+| DemoDollar (dUSD) | [0xBbc9dD3494707131cb10fc8792D5ea5AC4Ff9070](https://www.oklink.com/x-layer-testnet/address/0xBbc9dD3494707131cb10fc8792D5ea5AC4Ff9070) |
+| LocalTapeOutProcessor | [0xD169F0257274Efb7b073A90303530E4C0d2A69C6](https://www.oklink.com/x-layer-testnet/address/0xD169F0257274Efb7b073A90303530E4C0d2A69C6) |
+
+[Explorer](https://www.oklink.com/x-layer-testnet) · [RPC](https://testrpc.xlayer.tech/terigon) · [Testnet OKB faucet](https://www.okx.com/xlayer/faucet)
 
 ### Prepare a mainnet deployment
 

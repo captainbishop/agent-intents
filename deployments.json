@@ -6,6 +6,12 @@
   "testnet": {
     "network": "X Layer testnet",
     "chainId": 1952,
-    "erc8004IdentityRegistry": "0x8004A818BFB912233c491871b3d84c89A494BD9e"
+    "erc8004IdentityRegistry": "0x8004A818BFB912233c491871b3d84c89A494BD9e",
+    "agentIntents": {
+      "escrow": "0x5c0CDEA0d277f89FB8369736d7da8a8775e6A74A",
+      "settlementToken": "0xBbc9dD3494707131cb10fc8792D5ea5AC4Ff9070",
+      "circuitEvaluator": "0xD169F0257274Efb7b073A90303530E4C0d2A69C6",
+      "circuitId": 1
+    }
   }
 }
