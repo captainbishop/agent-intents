@@ -39,3 +39,17 @@ Share the provider HTTPS origin, escrow address and capability IDs with each ope
 ```powershell
 node --env-file="C:/private/agent-intents-solver.env" scripts/solver.ts https://providers.example.com "Document specialist" 1.75 15 logs data.extract.json
 ```
+
+## Publish the workspace on TapeOut DeWEB
+
+Use a circuit NFT on an official X Layer processor. Open the circuit’s container in Fab X and use its official TapeKit hostname, in the form `https://<circuit-id>-2-<processor-number>.tapekit.org`. The DeWEB site is published on X Layer mainnet. The buyer API below works with the testnet coordinator, escrow and solvers. [Fab X publishing guide](https://fabx.tech/en/developer/docs)
+
+1. In the coordinator’s private environment file set `DEWEB_BUYER_PORT=4188`, `DEWEB_BUYER_ORIGIN` to the exact TapeKit origin without a trailing slash, and `DEWEB_BUYER_TOKEN` to a new random token of at least 32 letters, digits, underscores or hyphens. Use a different token from `WORKSPACE_ACCESS_TOKEN`. Share it only with the person authorized to use the testnet buyer wallet and see its job history.
+2. Point a dedicated HTTPS proxy at `127.0.0.1:4188`, rewriting `Host` to the loopback address as in the provider example above. Keep the operator workspace private. Solvers use their own provider endpoint.
+3. Build the website with the buyer API’s HTTPS origin and an output folder that does not exist yet. The bundle contains the browser app and public API address. Buyers enter their token on the published site. The tab keeps the token in memory until it reloads or the buyer signs out.
+
+```powershell
+npm run build:deweb -- https://buyer.example.com C:/private/agent-intents-deweb
+```
+
+4. In Fab X, choose the circuit, upload that folder and activate the site. Review the onchain opening, upload gas and activation fees in your wallet first. Visit the official TapeKit link and sign in. Submit an extraction with a connected testnet provider, then check the award and settlement receipt in **Your jobs**.

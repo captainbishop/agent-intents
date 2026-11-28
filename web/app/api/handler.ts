@@ -66,12 +66,20 @@ type Workspace = {
   live: boolean;
   testFixtures: boolean;
   providersOnly?: boolean;
+  dewebBuyer?: { origin: string; access: Buffer };
   access?: Buffer;
   sessionId?: string;
   assetBody: Record<(typeof assets)[keyof typeof assets][0], Buffer>;
 };
 
-export function workspaceHandler({ chain, exchange, live, testFixtures, providersOnly = false, access, sessionId, assetBody }: Workspace): RequestListener {
+const jobPath = /^\/api\/intents\/(0x[\da-f]{64})(?:\/(refund|review|bids|results|draft|payment-required))?$/;
+
+function authorized(request: IncomingMessage, expected: Buffer) {
+  const presented = Buffer.from(request.headers.authorization ?? "");
+  return presented.length === expected.length && timingSafeEqual(expected, presented);
+}
+
+export function workspaceHandler({ chain, exchange, live, testFixtures, providersOnly = false, dewebBuyer, access, sessionId, assetBody }: Workspace): RequestListener {
   const testnet = chain.processorSource === "xlayer-testnet";
   const deployment = live ? (testnet ? chain.domain.chainId + "." : "") + chain.escrow + "." + chain.buyer.address : undefined;
   const registryNetwork = chain.domain.chainId === xLayerNetworks.testnet.chainId ? "testnet" :
@@ -87,26 +95,45 @@ export function workspaceHandler({ chain, exchange, live, testFixtures, provider
       return json(response, 403, { error: "Open this workspace from the loopback address." });
     }
     const origin = request.headers.origin;
-    if (origin && origin !== "http://" + host) {
-      return json(response, 403, { error: "Cross-origin requests are disabled." });
-    }
     const path = (request.url ?? "/").split("?", 1)[0];
     const method = request.method;
-    const workerRoute = (method === "GET" && (path === "/api/catalog" || /^\/api\/solvers\/0x[\da-f]{40}\/jobs$/i.test(path))) ||
-      (method === "POST" && (path === "/api/solvers" || /^\/api\/intents\/0x[\da-f]{64}\/(?:bids|results|payment-required)$/.test(path)));
-    if (providersOnly && !workerRoute) return json(response, 404, { error: "Provider route unavailable." });
-    if (access && !workerRoute) {
-      const presented = Buffer.from(request.headers.authorization ?? "");
-      if (presented.length !== access.length || !timingSafeEqual(access, presented)) {
-        response.setHeader("WWW-Authenticate", 'Basic realm="Agent Intents workspace", charset="UTF-8"');
-        return json(response, 401, { error: "Sign in to the workspace as the operator." });
+    const job = jobPath.exec(path);
+    const action = job?.[2];
+    const writesIntent = path === "/api/intents" || action === "review" || action === "refund" || action === "draft";
+    if (dewebBuyer) {
+      response.setHeader("Vary", "Origin");
+      if (origin !== dewebBuyer.origin) return json(response, 403, { error: "Use the published DeWEB app." });
+      response.setHeader("Access-Control-Allow-Origin", dewebBuyer.origin);
+      const buyerRoute = (verb: unknown) =>
+        (verb === "GET" && (path === "/api/catalog" || path === "/api/jobs" || Boolean(job && (!action || action === "review")))) ||
+        (verb === "POST" && (path === "/api/route" || writesIntent));
+      if (method === "OPTIONS") {
+        const requested = request.headers["access-control-request-method"];
+        if (typeof requested !== "string" || !buyerRoute(requested)) {
+          return json(response, 404, { error: "Buyer route unavailable." });
+        }
+        response.setHeader("Access-Control-Allow-Methods", requested);
+        response.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Workspace-Deployment, X-Review-Key");
+        response.writeHead(204).end();
+        return;
       }
+      if (!buyerRoute(method)) return json(response, 404, { error: "Buyer route unavailable." });
+      if (!authorized(request, dewebBuyer.access)) return json(response, 401, { error: "Check your buyer access token." });
+    } else if (origin && origin !== "http://" + host) {
+      return json(response, 403, { error: "Cross-origin requests are disabled." });
+    }
+    const workerRoute = (method === "GET" && (path === "/api/catalog" || /^\/api\/solvers\/0x[\da-f]{40}\/jobs$/i.test(path))) ||
+      (method === "POST" && (path === "/api/solvers" || action === "bids" || action === "results" || action === "payment-required"));
+    if (providersOnly && !workerRoute) return json(response, 404, { error: "Provider route unavailable." });
+    if (!dewebBuyer && access && !workerRoute && !authorized(request, access)) {
+      response.setHeader("WWW-Authenticate", 'Basic realm="Agent Intents workspace", charset="UTF-8"');
+      return json(response, 401, { error: "Sign in to the workspace as the operator." });
     }
     const expectedDeployment = request.headers["x-workspace-deployment"];
     const approvalPath = method === "PUT" && /^\/api\/agents\/([^/]+)$/.exec(path);
     const discoveryPath = method === "POST" && path === "/api/agents/discover";
-    const operatorWrite = method === "POST" && (path === "/api/intents" || /^\/api\/intents\/0x[\da-f]{64}\/(?:review|refund|draft)$/.test(path));
-    const requireDeployment = live && (approvalPath || discoveryPath || (operatorWrite && (testnet || origin || request.headers["sec-fetch-mode"])));
+    const requireDeployment = live && (approvalPath || discoveryPath ||
+      (method === "POST" && writesIntent && (testnet || origin || request.headers["sec-fetch-mode"])));
     if ((expectedDeployment !== undefined || requireDeployment) && expectedDeployment !== deployment) {
       return json(response, 409, { error: "The workspace deployment changed. Reload this page before continuing." });
     }
@@ -203,31 +230,30 @@ export function workspaceHandler({ chain, exchange, live, testFixtures, provider
         }
         return json(response, 202, await exchange.create(work, maxFee, minutes, selection, requestId, handoff && { handoff }));
       }
-      const match = /^\/api\/intents\/(0x[\da-f]{64})(?:\/(refund|review|bids|results|draft|payment-required))?$/.exec(path);
-      if (match) {
-        const id = match[1] as Hex;
-        if (method === "GET" && !match[2]) {
-          const job = exchange.get(id);
-          if (job) return json(response, 200, job);
+      if (job) {
+        const id = job[1] as Hex;
+        if (method === "GET" && !action) {
+          const status = exchange.get(id);
+          if (status) return json(response, 200, status);
         }
-        if (method === "GET" && match[2] === "review") {
+        if (method === "GET" && action === "review") {
           const key = request.headers["x-review-key"];
           const context = exchange.reviewContext(id, typeof key === "string" ? key : "");
           return context ? json(response, 200, context) : json(response, 403, { error: "This review belongs to the buyer." });
         }
-        if (method === "POST" && match[2] === "draft") {
+        if (method === "POST" && action === "draft") {
           const input = draftRequestSchema.safeParse(await readJson(request).catch(() => undefined));
           if (!input.success) return json(response, 400, { error: "Provide an audience, acceptance checklist, max fee, and deadline for the draft." });
           const { brief, maxFee, minutes, selection, requestId } = input.data;
           return json(response, 202, await exchange.createDraft(id, brief, maxFee, minutes, selection, requestId));
         }
-        if (method === "POST" && match[2] === "bids") {
+        if (method === "POST" && action === "bids") {
           const offer = offerSchema.safeParse(await readJson(request).catch(() => undefined));
           if (!offer.success) return json(response, 400, { error: "Provide one signed bid within the job terms." });
           if (!await exchange.bid(id, offer.data)) return json(response, 409, { error: "Bid declined." });
           return json(response, 200, { received: true });
         }
-        if (method === "POST" && match[2] === "results") {
+        if (method === "POST" && action === "results") {
           const proof = resultProofSchema.safeParse(request.headers["x-solver-result-proof"]);
           if (providersOnly && !proof.success) return json(response, 403, { error: "Provide the winning solver's result signature." });
           const evidence = resultSchema.safeParse(await readJson(request).catch(() => undefined));
@@ -235,7 +261,7 @@ export function workspaceHandler({ chain, exchange, live, testFixtures, provider
           if (!await exchange.result(id, evidence.data, proof.data)) return json(response, 409, { error: "Evidence does not match an awarded submission." });
           return json(response, 200, { received: true });
         }
-        if (method === "POST" && match[2] === "payment-required") {
+        if (method === "POST" && action === "payment-required") {
           const notice = feedProofSchema.safeParse(await readJson(request).catch(() => undefined));
           if (!notice.success) return json(response, 400, { error: "Provide a signed payment notice." });
           if (!await exchange.paymentRequired(id, notice.data.validUntil, notice.data.signature)) {
@@ -243,11 +269,11 @@ export function workspaceHandler({ chain, exchange, live, testFixtures, provider
           }
           return json(response, 200, { received: true });
         }
-        if (method === "POST" && match[2] === "refund") {
+        if (method === "POST" && action === "refund") {
           if (await exchange.refund(id)) return json(response, 200, exchange.get(id));
           return json(response, 409, { error: "This job is not ready for a timeout refund." });
         }
-        if (method === "POST" && match[2] === "review") {
+        if (method === "POST" && action === "review") {
           const review = z.object({ accept: z.boolean(), reviewKey: z.string().regex(/^[\da-f]{64}$/).optional() }).strict()
             .safeParse(await readJson(request).catch(() => undefined));
           if (!review.success) return json(response, 400, { error: "Provide the review decision and access key." });

@@ -24,6 +24,70 @@ test("live startup requires an explicit deployment instead of falling back to fi
   await assert.rejects(loadLiveConfiguration({}), /Live workspace configuration.*XLAYER_ESCROW/);
 });
 
+test("a DeWEB buyer can request routing without access to operator or solver routes", async () => {
+  const chain = await startChain({ chainId: 1952 });
+  const exchange = createExchange(chain, 1000, undefined, { allowlist: {}, save() {} });
+  const origin = "https://123-2-4.tapekit.org";
+  const operator = "Basic " + Buffer.from("operator:local-test").toString("base64");
+  const authorization = "Bearer " + "a".repeat(43);
+  const assetBody = { "index.html": Buffer.alloc(0), "globals.css": Buffer.alloc(0), "app.js": Buffer.alloc(0) };
+  const settings = { chain, exchange, live: true, testFixtures: false, access: Buffer.from(operator), assetBody,
+    dewebBuyer: { origin, access: Buffer.from(authorization) } };
+  const server = createServer(workspaceHandler(settings));
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const address = server.address();
+    assert.ok(address && typeof address === "object");
+    const url = "http://127.0.0.1:" + address.port;
+    const headers = { Origin: origin, Authorization: authorization };
+    const preflight = await fetch(url + "/api/route", {
+      method: "OPTIONS", headers: { Origin: origin, "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "authorization,content-type,x-workspace-deployment" },
+    });
+    assert.equal(preflight.status, 204);
+    assert.equal(preflight.headers.get("access-control-allow-origin"), origin);
+    assert.match(preflight.headers.get("access-control-allow-headers") ?? "", /Authorization/i);
+    const foreign = await fetch(url + "/api/catalog", { headers: { ...headers, Origin: "https://124-2-4.tapekit.org" } });
+    assert.equal(foreign.status, 403);
+    assert.equal(foreign.headers.get("access-control-allow-origin"), null);
+    assert.equal((await fetch(url + "/api/catalog", { headers: { Origin: origin } })).status, 401);
+    assert.equal((await fetch(url + "/api/jobs", { headers: { Origin: origin, Authorization: operator } })).status, 401);
+
+    const catalog = await fetch(url + "/api/catalog", { headers });
+    assert.equal(catalog.status, 200);
+    assert.equal(catalog.headers.get("access-control-allow-origin"), origin);
+    const config = await catalog.json();
+    assert.equal(config.chainId, 1952);
+    assert.equal(config.testFixtures, false);
+    const route = await fetch(url + "/api/route", {
+      method: "POST", headers: { ...headers, "Content-Type": "application/json", "X-Workspace-Deployment": config.sessionId },
+      body: JSON.stringify({ outcome: "Extract project, release and owner as JSON", details: {} }),
+    });
+    assert.equal(route.status, 200);
+    assert.equal((await fetch(url + "/api/intents", { method: "POST", headers })).status, 409);
+    const unavailable = await fetch(url + "/api/intents", {
+      method: "POST", headers: { ...headers, "Content-Type": "application/json", "X-Workspace-Deployment": config.sessionId },
+      body: JSON.stringify({ work: { capability: extractCapability, document: "Project: Atlas\nRelease: 2.1\nOwner: Sam" },
+        maxFee: "2.00", minutes: 10, requestId: randomUUID() }),
+    });
+    assert.equal(unavailable.status, 409);
+    assert.match((await unavailable.json()).error, /No approved agent is connected/);
+    assert.equal((await fetch(url + "/api/jobs", { headers })).status, 200);
+
+    for (const [method, path] of [["GET", "/"], ["GET", "/api/agents"], ["POST", "/api/agents/discover"],
+      ["PUT", "/api/agents/" + chain.solvers[0].address], ["POST", "/api/solvers"]]) {
+      assert.equal((await fetch(url + path, { method, headers })).status, 404, path);
+    }
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await exchange.stop();
+    chain.stop();
+  }
+});
+
 test("a live operator request is scoped to the deployment it opened", async () => {
   const chain = await startChain();
   const exchange = createExchange(chain, 1000);
@@ -221,22 +285,28 @@ test("an operator admits an independent provider and can withdraw access while a
   }
 });
 
-test("the provider listener accepts signed leases and keeps operator routes private", async () => {
-  const chain = await startChain();
+test("a DeWEB buyer settles work through the provider listener while operator routes stay private", async () => {
+  const chain = await startChain({ chainId: 1952 });
   const [provider, unapproved] = chain.solvers;
   const exchange = createExchange(chain, 2500, undefined, { allowlist: { [provider.address]: [extractCapability] }, save() {} });
   const assetBody = { "index.html": Buffer.from("private workspace"), "globals.css": Buffer.alloc(0), "app.js": Buffer.alloc(0) };
   const authorization = "Basic " + Buffer.from("operator:local-test").toString("base64");
-  const server = createServer(workspaceHandler({ chain, exchange, live: true, testFixtures: false,
-    access: Buffer.from(authorization), assetBody, providersOnly: true }));
+  const settings = { chain, exchange, live: true, testFixtures: false, access: Buffer.from(authorization), assetBody };
+  const server = createServer(workspaceHandler({ ...settings, providersOnly: true }));
+  const origin = "https://123-2-4.tapekit.org";
+  const buyerAccess = "Bearer " + "b".repeat(43);
+  const buyer = createServer(workspaceHandler({ ...settings, dewebBuyer: { origin, access: Buffer.from(buyerAccess) } }));
   try {
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(0, "127.0.0.1", resolve);
-    });
-    const address = server.address();
-    assert.ok(address && typeof address !== "string");
-    const url = "http://127.0.0.1:" + address.port;
+    async function listen(listener: typeof server) {
+      await new Promise<void>((resolve, reject) => {
+        listener.once("error", reject);
+        listener.listen(0, "127.0.0.1", resolve);
+      });
+      const address = listener.address();
+      assert.ok(address && typeof address !== "string");
+      return "http://127.0.0.1:" + address.port;
+    }
+    const [url, buyerUrl] = await Promise.all([listen(server), listen(buyer)]);
     const catalog = await fetch(url + "/api/catalog").then((response) => response.json());
     assert.deepEqual(catalog, { testFixtures: false, chainId: chain.domain.chainId, escrow: chain.escrow, token: chain.token });
     const headers = { Authorization: authorization };
@@ -266,7 +336,14 @@ test("the provider listener accepts signed leases and keeps operator routes priv
     assert.deepEqual(await signed.json(), []);
 
     const work = { capability: extractCapability, document: "Project: Haven\nRelease: 9.1\nOwner: Folake" } as const;
-    const { id } = await exchange.create(work, "3.00", 3, "balanced");
+    const buyerHeaders = { Origin: origin, Authorization: buyerAccess };
+    const { sessionId } = await fetch(buyerUrl + "/api/catalog", { headers: buyerHeaders }).then((response) => response.json());
+    const created = await fetch(buyerUrl + "/api/intents", {
+      method: "POST", headers: { ...buyerHeaders, "Content-Type": "application/json", "X-Workspace-Deployment": sessionId },
+      body: JSON.stringify({ work, maxFee: "3.00", minutes: 3, requestId: randomUUID() }),
+    });
+    assert.equal(created.status, 202);
+    const { id } = await created.json();
     const offer = { solver: provider.address, fee: 1_000_000n, etaSeconds: 10, validUntil: exchange.get(id)!.deadline };
     const offerSignature = await provider.signTypedData({ domain: chain.domain, types: bidTypes, primaryType: "Bid",
       message: { ...offer, intentId: id, validUntil: BigInt(offer.validUntil) } });
@@ -314,9 +391,14 @@ test("the provider listener accepts signed leases and keeps operator routes priv
       message: { intentId: id, submission, resultId } });
     assert.equal((await publish(await proof(unapproved))).status, 409);
     assert.equal((await publish(await proof(provider))).status, 200);
-    assert.equal(exchange.get(id)?.status, "paid");
+    const result = await fetch(buyerUrl + "/api/intents/" + id, { headers: buyerHeaders });
+    assert.equal(result.status, 200);
+    assert.equal((await result.json()).status, "paid");
+    const history = await fetch(buyerUrl + "/api/jobs", { headers: buyerHeaders });
+    assert.equal(history.status, 200);
+    assert.deepEqual((await history.json()).map(({ id, status }: { id: string; status: string }) => ({ id, status })), [{ id, status: "paid" }]);
   } finally {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await Promise.all([server, buyer].map((listener) => new Promise<void>((resolve) => listener.close(() => resolve()))));
     await exchange.stop();
     chain.stop();
   }

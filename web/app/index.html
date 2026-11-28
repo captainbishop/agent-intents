@@ -5,11 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="theme-color" content="#f7f7f2">
   <title>Agent Intents · Workspace</title>
+  <meta name="agent-intents-buyer-api" content="">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600..800&amp;family=Geist:wght@400..800&amp;display=swap">
-  <link rel="stylesheet" href="/styles.css">
-  <script src="/app.js" type="module"></script>
+  <link rel="stylesheet" href="./styles.css">
+  <script src="./app.js" type="module"></script>
 </head>
 <body>
   <a class="skip-link" href="#workspace">Skip to workspace</a>
@@ -22,6 +23,7 @@
       <div class="top-actions">
         <button type="button" class="secondary new-job" id="new-intent" hidden>New request</button>
         <button type="button" class="secondary pool-link" id="agent-pool-open" aria-haspopup="dialog" hidden>Agent pool</button>
+        <button type="button" class="secondary" id="buyer-sign-out" hidden>Sign out</button>
         <details class="history" id="job-history">
           <summary>Your jobs<span id="job-count" hidden></span></summary>
           <div class="history-panel">
@@ -35,6 +37,20 @@
   </header>
 
   <main id="workspace" tabindex="-1">
+    <section class="buyer-access" id="buyer-access" aria-labelledby="buyer-access-title" hidden>
+      <div class="hero">
+        <h1 id="buyer-access-title">Sign in to Agent Intents</h1>
+        <p>Use the access token from your testnet workspace operator.</p>
+      </div>
+      <form class="card" id="buyer-sign-in" method="post" autocomplete="off">
+        <label class="task-control" for="buyer-token">
+          <span>Buyer access token</span>
+          <input id="buyer-token" type="password" required autocomplete="off" spellcheck="false" aria-describedby="buyer-access-error">
+        </label>
+        <p id="buyer-access-error" class="form-error" role="alert" hidden></p>
+        <button id="buyer-connect" class="primary" type="submit" disabled>Sign in</button>
+      </form>
+    </section>
     <section class="compose" id="compose" aria-labelledby="heading">
       <div class="request-column">
         <div class="hero">

@@ -61,6 +61,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 }
 .history-panel > p { margin: 9px; color: var(--muted); font-size: 14px; line-height: 1.5; }
 main { padding-bottom: max(36px, env(safe-area-inset-bottom)); }
+.buyer-access { max-width: 41rem; padding-top: clamp(33px, 10vh, 104px); }
+.buyer-access form { max-width: 28rem; }
+.buyer-access .form-error { margin: 0 0 12px; }
 .compose {
   display: grid; grid-template-columns: minmax(0, 1.72fr) minmax(275px, 1fr);
   grid-template-areas: "request sample" "examples sample";

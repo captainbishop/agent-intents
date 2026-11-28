@@ -25,14 +25,22 @@ function stopWorker(child: ChildProcess) {
 type TestSettings = { port?: number; bidWindowMs?: number; xlayerFork?: boolean; autoSolvers?: boolean; sessionDir?: string };
 export const startTestApplication = (settings: TestSettings = {}) => startApplication({ ...settings, testFixtures: true });
 
-export async function startApplication({ port = 4176, providerPort, bidWindowMs, xlayerFork = false, autoSolvers = true, sessionDir, testFixtures = false }:
-  TestSettings & { providerPort?: number; testFixtures?: boolean } = {}) {
+type DewebSettings = { port: number; origin: string; token: string };
+
+export async function startApplication({ port = 4176, providerPort, deweb, bidWindowMs, xlayerFork = false, autoSolvers = true, sessionDir, testFixtures = false }:
+  TestSettings & { providerPort?: number; deweb?: DewebSettings; testFixtures?: boolean } = {}) {
   if (!testFixtures && (xlayerFork || sessionDir)) throw new Error("The fork and test session options require integration fixtures.");
   if (xlayerFork && sessionDir) throw new Error("An offline session cannot be combined with the X Layer fork demo.");
   if (providerPort !== undefined && (testFixtures || !Number.isInteger(providerPort) || providerPort < 1 || providerPort > 65535 || providerPort === port)) {
     throw new Error("Set PROVIDER_API_PORT to a separate port from 1 to 65535 for a live deployment.");
   }
   const live = testFixtures ? undefined : await loadLiveConfiguration();
+  if (deweb && (live?.config.XLAYER_NETWORK !== "testnet" || !Number.isInteger(deweb.port) ||
+    deweb.port < 1 || deweb.port > 65535 || deweb.port === port || deweb.port === providerPort ||
+    !/^https:\/\/\d+-2-\d+\.tapekit\.org$/.test(deweb.origin) ||
+    !/^[\w-]{32,}$/.test(deweb.token) || deweb.token === live.config.WORKSPACE_ACCESS_TOKEN)) {
+    throw new Error("DeWEB buyer access needs X Layer testnet, a separate port and token, and the site’s exact TapeKit HTTPS origin.");
+  }
   const [html, css, js] = await Promise.all(["index.html", "globals.css", "app.js"]
     .map((asset) => readFile(new URL(asset, import.meta.url))));
   const assetBody = { "index.html": html, "globals.css": css, "app.js": js };
@@ -63,6 +71,11 @@ export async function startApplication({ port = 4176, providerPort, bidWindowMs,
   if (providerPort !== undefined) {
     const providers = createServer({ requestTimeout: 15000, headersTimeout: 10000 }, workspaceHandler({ ...workspace, providersOnly: true }));
     listeners.push({ server: providers, port: providerPort });
+  }
+  if (deweb) {
+    const dewebBuyer = { origin: deweb.origin, access: Buffer.from("Bearer " + deweb.token) };
+    const buyers = createServer({ requestTimeout: 15000, headersTimeout: 10000 }, workspaceHandler({ ...workspace, dewebBuyer }));
+    listeners.push({ server: buyers, port: deweb.port });
   }
 
   function closeListeners() {
@@ -143,7 +156,8 @@ export async function startApplication({ port = 4176, providerPort, bidWindowMs,
 
   exchange.resume();
   const providerUrl = providerPort === undefined ? undefined : "http://127.0.0.1:" + providerPort;
-  return { url, providerUrl, close: () => close() };
+  const dewebUrl = deweb && "http://127.0.0.1:" + deweb.port;
+  return { url, providerUrl, dewebUrl, close: () => close() };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -153,14 +167,19 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   if (sessionFlag >= 0 && (!sessionDir || sessionDir.startsWith("--"))) {
     throw new Error("Pass a local folder after --session-dir.");
   }
+  const { DEWEB_BUYER_PORT, DEWEB_BUYER_ORIGIN, DEWEB_BUYER_TOKEN } = process.env;
+  const deweb = DEWEB_BUYER_PORT || DEWEB_BUYER_ORIGIN || DEWEB_BUYER_TOKEN ?
+    { port: Number(DEWEB_BUYER_PORT), origin: DEWEB_BUYER_ORIGIN ?? "", token: DEWEB_BUYER_TOKEN ?? "" } : undefined;
   const app = await startApplication({
     port: Number(process.env.PORT ?? "4176"), xlayerFork: process.argv.includes("--xlayer-fork"),
     providerPort: process.env.PROVIDER_API_PORT ? Number(process.env.PROVIDER_API_PORT) : undefined,
+    deweb,
     autoSolvers: !process.argv.includes("--external-only"), testFixtures: process.argv.includes("--integration-fixtures"),
     sessionDir: sessionDir && resolve(sessionDir),
   });
   console.log("Agent Intents is ready at " + app.url);
   if (app.providerUrl) console.log("The provider API is listening at " + app.providerUrl);
+  if (app.dewebUrl) console.log("The DeWEB buyer API is listening at " + app.dewebUrl);
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
     process.once(signal, () => void app.close().catch((error: unknown) => {
       console.error("Could not save and close Agent Intents", error);

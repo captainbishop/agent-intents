@@ -9,6 +9,8 @@ const agentDirectory = $("agent-directory");
 const agentEditor = $("agent-editor");
 const agentForm = $("agent-form");
 const registrySearch = $("registry-search");
+const buyerApi = document.querySelector('meta[name="agent-intents-buyer-api"]')?.content;
+let buyerToken;
 let routePending = false;
 let proposal;
 let draftRequestId;
@@ -68,7 +70,12 @@ const invoiceTask = "invoice.reconcile";
 const extractTask = "data.extract.json";
 const expressionTask = "code.implement.expression";
 const activeStatuses = ["funding", "matching", "awarded", "verifying", "awaiting_review", "interrupted"];
-let jobStorage = sessionStorage;
+const buyerJobs = Object.create(null);
+let jobStorage = buyerApi ? {
+  getItem: (key) => buyerJobs[key] ?? null,
+  setItem: (key, data) => { buyerJobs[key] = data; },
+  removeItem: (key) => { delete buyerJobs[key]; },
+} : sessionStorage;
 let storagePrefix = "agent-intents.";
 const activeJobKey = () => storagePrefix + "active-job";
 const reviewKeyName = (id) => storagePrefix + "review-key." + id;
@@ -121,7 +128,15 @@ async function api(path, options) {
   if (workspaceDeployment) {
     options = { ...options, headers: { ...options?.headers, "X-Workspace-Deployment": workspaceDeployment } };
   }
-  const response = await fetch(path, options);
+  if (buyerApi) {
+    options = { ...options, headers: { ...options?.headers, Authorization: "Bearer " + buyerToken },
+      credentials: "omit", redirect: "error" };
+  }
+  const response = await fetch(buyerApi ? buyerApi + path : path, options);
+  if (buyerApi && buyerToken && workspaceDeployment && response.status === 401) {
+    buyerToken = undefined;
+    location.reload();
+  }
   const data = await response.json();
   if (!response.ok) {
     const error = new Error(data.error || "The workspace couldn’t complete this request.");
@@ -362,7 +377,7 @@ async function refreshAgentPool() {
 
 function knownJobs() {
   const prefix = historyPrefix();
-  return Object.keys(jobStorage).flatMap((key) => {
+  return Object.keys(buyerApi ? buyerJobs : jobStorage).flatMap((key) => {
     if (!key.startsWith(prefix)) return [];
     const id = key.slice(prefix.length);
     if (!jobId.test(id)) return [];
@@ -581,7 +596,7 @@ function showQuestions(title, message, questions) {
 function showUnavailable(route) {
   showQuestions("This request can’t run yet", "Check again once each step has a connected agent. Your request is still a draft.", []);
   $("request-availability").innerHTML = availabilityRows(route.steps);
-  $("unavailable-open-pool").hidden = !live;
+  $("unavailable-open-pool").hidden = !live || Boolean(buyerApi);
   $("unavailable-actions").hidden = false;
 }
 
@@ -1121,14 +1136,13 @@ jobHistory.addEventListener("keydown", (event) => {
   }
 });
 
-try {
-  const config = await api("/api/catalog");
+function connectWorkspace(config) {
   live = !config.testFixtures;
   if (live) workspaceDeployment = config.sessionId;
   tokenSymbol = config.tokenSymbol;
   $("fee-unit").textContent = tokenSymbol;
   $("pool-panel").hidden = !live;
-  $("agent-pool-open").hidden = !live;
+  $("agent-pool-open").hidden = !live || Boolean(buyerApi);
   $("sample-panel").hidden = live;
   $("sample-examples").hidden = live;
   if (!live) {
@@ -1136,7 +1150,7 @@ try {
     $("funding-note").textContent = "This test run uses test funds. Eligible test workers can see the task inputs.";
   }
   if (config.sessionId) {
-    jobStorage = localStorage;
+    if (!buyerApi) jobStorage = localStorage;
     storagePrefix += config.sessionId + ".";
   }
   const categoryLabels = new Map(config.categories.map(({ id, label }) => [id, label]));
@@ -1145,10 +1159,10 @@ try {
   ]));
   if (live) {
     renderWorkAvailability(config);
-    setInterval(() => {
-      void refreshWorkAvailability();
-      void refreshAgentPool();
-    }, 5000);
+    setInterval(() => void refreshWorkAvailability(), 5000);
+  }
+  if (live && !buyerApi) {
+    setInterval(() => void refreshAgentPool(), 5000);
     for (const id of ["agent-pool-open", "unavailable-open-pool"]) {
       $(id).addEventListener("click", (event) => openAgentPool(event.currentTarget));
     }
@@ -1230,6 +1244,57 @@ try {
     if (previousKey) jobStorage.removeItem("agent-intents.review-key");
     if (jobId.test(saved)) void openJob(saved);
   }
-} catch (error) {
-  setError(error.message, "request-error");
+}
+
+if (buyerApi) {
+  const signIn = $("buyer-sign-in");
+  const connect = $("buyer-connect");
+  const token = $("buyer-token");
+  $("compose").hidden = true;
+  $("network").hidden = true;
+  jobHistory.hidden = true;
+  $("environment-label").textContent = "Sign in required";
+  $("buyer-access").hidden = false;
+  connect.disabled = false;
+  signIn.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (connect.disabled) return;
+    connect.disabled = true;
+    connect.textContent = "Signing in…";
+    setError(undefined, "buyer-access-error");
+    buyerToken = token.value.trim();
+    try {
+      const config = await api("/api/catalog", { signal: AbortSignal.timeout(8000) });
+      if (config.testFixtures !== false || config.chainId !== 1952 || config.processorSource !== "xlayer-testnet" ||
+        typeof config.sessionId !== "string" || !config.sessionId) {
+        buyerToken = undefined;
+        setError("This address isn’t connected to an X Layer testnet workspace.", "buyer-access-error");
+        token.focus();
+        return;
+      }
+      connectWorkspace(config);
+      signIn.reset();
+      $("buyer-access").hidden = true;
+      $("compose").hidden = false;
+      $("network").hidden = false;
+      jobHistory.hidden = false;
+      $("buyer-sign-out").hidden = false;
+      requestInput.focus();
+    } catch (error) {
+      buyerToken = undefined;
+      setError(error.status === 401 ? "Check your buyer access token." :
+        "Couldn’t connect. Open the published TapeKit link and try again.", "buyer-access-error");
+      token.focus();
+    } finally {
+      connect.disabled = false;
+      connect.textContent = "Sign in";
+    }
+  });
+  $("buyer-sign-out").addEventListener("click", () => location.reload());
+} else {
+  try {
+    connectWorkspace(await api("/api/catalog"));
+  } catch (error) {
+    setError(error.message, "request-error");
+  }
 }

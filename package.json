@@ -15,6 +15,7 @@
     "prepare:escrow": "node scripts/prepare-escrow.ts",
     "prepare:testnet": "node scripts/prepare-testnet.ts",
     "prepare:tapeout": "node agent-intents-tapeout/prepare.ts",
+    "build:deweb": "node agent-intents-tapeout/build-deweb.ts",
     "verify:deployment": "node scripts/verify-deployment.ts",
     "verify:tapeout": "node agent-intents-tapeout/verify.ts",
     "discover:swarms": "node scripts/discover-swarms.ts",
