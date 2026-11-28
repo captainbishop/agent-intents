@@ -71,6 +71,17 @@ test("an extraction request asks for the source and reaches only the agents that
 test("a request that needs an unregistered specialist has no dispatchable proposal", async () => {
   const route = await interpret("Translate the release notes into Spanish.");
   assert.equal(route.status, "unavailable");
+  assert.deepEqual(route.steps, [{ title: "Writing and communication", agents: 0 }]);
+  assert.equal(route.work, undefined);
+});
+
+test("a blocked handoff shows exactly which step needs a connected agent", async () => {
+  const route = await interpret("Turn these release notes into a customer update.");
+  assert.equal(route.status, "unavailable");
+  assert.deepEqual(route.steps, [
+    { title: "Extract document fields", agents: 2 },
+    { title: "Draft the update", agents: 0 },
+  ]);
   assert.equal(route.work, undefined);
 });
 

@@ -119,7 +119,14 @@ export function interpretIntent({ outcome, details }: z.output<typeof routeReque
     /^turn (?:the|this|these) release (?:notes?|document) into (?:a|an|the) (customer|team|stakeholder) update$/i.exec(goal) ??
     /^(?:write|draft) (?:a|an|the) (customer|team|stakeholder) update (?:based on|using|from) (?:the|this|these) release (?:notes?|document)(?: below)?$/i.exec(goal);
   if (handoffRequest) {
-    if (!availability[extractCapability] || !availability[draftingCapability]) return { status: "unavailable", title: handoffTitle } as const;
+    const extractors = availability[extractCapability] ?? 0;
+    const writers = availability[draftingCapability] ?? 0;
+    if (!extractors || !writers) return {
+      status: "unavailable", title: handoffTitle, steps: [
+        { title: "Extract document fields", agents: extractors },
+        { title: "Draft the update", agents: writers },
+      ],
+    } as const;
     const audiences: Record<string, string> = { customer: "Customers", team: "Team members", stakeholder: "Stakeholders" };
     const fields = [
       { ...field("document", "Release notes", "Include one Project, Release and Owner line.", true), value: details.document?.trim() ?? body },
@@ -135,7 +142,7 @@ export function interpretIntent({ outcome, details }: z.output<typeof routeReque
     }
     return {
       status: "ready", title: handoffTitle, work: work.data, handoff: handoff.data, fields, inputs: fields,
-      extractors: availability[extractCapability], writers: availability[draftingCapability],
+      extractors, writers,
       rule: "Verified fields go to the selected writer. You review the draft before its fee is paid.",
     } as const;
   }
@@ -169,7 +176,7 @@ export function interpretIntent({ outcome, details }: z.output<typeof routeReque
   }
   const title = definition.input === "brief" ? category?.label ?? definition.title : definition.title;
   const agents = availability[capability] ?? 0;
-  if (!agents) return { status: "unavailable", title } as const;
+  if (!agents) return { status: "unavailable", title, steps: [{ title, agents }] } as const;
 
   const checklist = definition.acceptance === "review" ? defaultChecklist : undefined;
   let fields: Field[] = template?.fields ?? [];

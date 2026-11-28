@@ -31,8 +31,11 @@ let reviewContext;
 let live = true;
 let workspaceDeployment;
 let tokenSymbol = "";
+let refreshingAvailability = false;
 let refreshingPool = false;
 let agentListVersion;
+let availabilityVersion;
+let agentPoolOpener;
 let poolRevision = 0;
 let listedAgents = new Map();
 let editingAgent;
@@ -82,6 +85,10 @@ const address = (label, hex) => '<div><dt>' + escape(label) + '</dt><dd class="r
   '" aria-label="Copy ' + escape(label) + '">Copy</button></dd></div>';
 const value = (label, text) => '<div><dt>' + escape(label) + '</dt><dd>' + escape(text) + '</dd></div>';
 const amount = (number) => escape(number) + " " + escape(tokenSymbol);
+const connectedAgents = (count) => count === 0 ? "No agents connected" : count + (count === 1 ? " agent connected" : " agents connected");
+const availabilityRows = (steps) => steps.map(({ title, agents }) =>
+  '<li><span>' + escape(title) + '</span><span class="availability-count' + (agents ? ' ready">' : ' missing">') +
+  connectedAgents(agents) + "</span></li>").join("");
 const setError = (message, id = "form-error") => {
   $(id).hidden = !message;
   $(id).textContent = message ?? "";
@@ -125,7 +132,6 @@ async function api(path, options) {
 }
 
 function renderAgentList(agents) {
-  $("pool-count").textContent = agents.filter(({ connected }) => connected).length;
   const version = JSON.stringify(agents);
   if (version === agentListVersion) return;
   agentListVersion = version;
@@ -140,11 +146,11 @@ function renderAgentList(agents) {
   list.innerHTML = agents.map((agent) => {
     const capabilities = agent.capabilities.map(({ id, connected }) =>
       "<li><span>" + escape(definitions.get(id)?.title ?? id) + "</span>" + connection(connected) + "</li>").join("");
-    return '<li class="agent-entry"><div class="agent-entry-header"><strong>' +
-      escape(agent.name ?? "Approved wallet") + "</strong>" + connection(agent.connected) +
+    return '<li class="agent-entry"><div class="agent-entry-header"><strong><bdi>' +
+      escape(agent.name ?? "Approved wallet") + "</bdi></strong>" + connection(agent.connected) +
       "</div><code>" + escape(agent.wallet) + '</code><ul class="agent-capabilities" role="list">' +
-      capabilities + '</ul><button type="button" class="secondary sample-action agent-edit" data-edit-agent="' +
-      escape(agent.wallet) + '">Edit access</button></li>';
+      capabilities + '</ul><button type="button" class="secondary agent-edit" data-edit-agent="' +
+      escape(agent.wallet) + '" aria-label="Edit access for ' + escape(agent.name ?? abbreviate(agent.wallet)) + '">Edit access</button></li>';
   }).join("");
   if (focusedWallet) focusAgentAction(focusedWallet);
 }
@@ -152,6 +158,13 @@ function renderAgentList(agents) {
 function focusAgentAction(wallet) {
   const edit = [...$("agent-list").querySelectorAll("[data-edit-agent]")].find((button) => button.dataset.editAgent === wallet);
   (edit ?? $("agent-add")).focus();
+}
+
+function openAgentPool(trigger) {
+  agentPoolOpener = trigger;
+  $("agent-pool-feedback").textContent = "";
+  agentDirectory.showModal();
+  void refreshAgentPool();
 }
 
 function showAgentEditor(agent, selection) {
@@ -206,8 +219,10 @@ async function saveAgent(event) {
     const agents = await api("/api/agents/" + wallet, { ...post({ capabilities, previous, identity }), method: "PUT" });
     poolRevision++;
     renderAgentList(agents);
+    void refreshWorkAvailability();
     agentEditor.close();
-    showToast(removing ? "Agent access removed." : editingAgent ? "Agent access updated." : "Agent approved. It can connect to the pool.");
+    $("agent-pool-feedback").textContent = removing ? "Agent access removed." :
+      editingAgent ? "Agent access updated." : "Agent approved. It can connect to the pool.";
   } catch (error) {
     setError(error.message, "agent-editor-error");
   } finally {
@@ -296,31 +311,52 @@ async function reviewRegistryWallet(event) {
   }
 }
 
-async function refreshAgentPool() {
-  if (!live || document.hidden || refreshingPool) return;
-  refreshingPool = true;
-  const open = agentDirectory.open;
+function renderWorkAvailability(config) {
+  const tasks = config ? [...definitions].flatMap(([id, { title }]) => {
+    const agents = config.availability[id] ?? 0;
+    return agents ? [{ title, agents }] : [];
+  }) : [];
+  const version = JSON.stringify([config?.eligible, tasks]);
+  if (version === availabilityVersion) return;
+  availabilityVersion = version;
+  $("pool-count").textContent = config ? connectedAgents(config.eligible) : "Couldn’t check connected agents.";
+  $("available-tasks").hidden = !tasks.length;
+  $("available-tasks").innerHTML = availabilityRows(tasks.slice(0, 4));
+  $("more-available-tasks").hidden = tasks.length <= 4;
+  $("additional-tasks").innerHTML = availabilityRows(tasks.slice(4));
+}
+
+async function refreshWorkAvailability() {
+  if (document.hidden || refreshingAvailability) return;
+  refreshingAvailability = true;
   const revision = poolRevision;
   try {
-    if (open) {
-      const agents = await api("/api/agents");
-      if (revision === poolRevision) renderAgentList(agents);
-    } else {
-      const { eligible } = await api("/api/catalog");
-      if (revision === poolRevision) $("pool-count").textContent = eligible;
-    }
+    const config = await api("/api/catalog", { signal: AbortSignal.timeout(8000) });
+    if (revision === poolRevision) renderWorkAvailability(config);
   } catch {
-    if (revision !== poolRevision) return;
-    $("pool-count").textContent = "Unavailable";
-    if (open) {
-      agentListVersion = undefined;
-      $("agent-list").hidden = true;
-      $("agent-list-message").hidden = false;
-      $("agent-list-message").textContent = "Couldn’t load the agent list.";
-    }
+    if (revision === poolRevision) renderWorkAvailability();
+  } finally {
+    refreshingAvailability = false;
+    if (revision !== poolRevision) void refreshWorkAvailability();
+  }
+}
+
+async function refreshAgentPool() {
+  if (!agentDirectory.open || document.hidden || refreshingPool) return;
+  refreshingPool = true;
+  const revision = poolRevision;
+  try {
+    const agents = await api("/api/agents", { signal: AbortSignal.timeout(8000) });
+    if (revision === poolRevision && agentDirectory.open) renderAgentList(agents);
+  } catch {
+    if (revision !== poolRevision || !agentDirectory.open) return;
+    agentListVersion = undefined;
+    $("agent-list").hidden = true;
+    $("agent-list-message").hidden = false;
+    $("agent-list-message").textContent = "Couldn’t load the agent list. Close the pool and try again.";
   } finally {
     refreshingPool = false;
-    if (!open && agentDirectory.open) void refreshAgentPool();
+    if (revision !== poolRevision) void refreshAgentPool();
   }
 }
 
@@ -493,7 +529,7 @@ function showView(id) {
 }
 
 function clearRequestErrors() {
-  for (const id of ["request-error", "sample-error", "example-error"]) setError(undefined, id);
+  for (const id of ["request-error", "sample-error", "example-error", "unavailable-error"]) setError(undefined, id);
 }
 
 function resetRequest() {
@@ -508,6 +544,7 @@ function resetRequest() {
 }
 
 function showQuestions(title, message, questions) {
+  $("unavailable-actions").hidden = true;
   $("clarification-title").textContent = title;
   $("clarification-message").textContent = message ?? "";
   $("clarification-message").hidden = !message;
@@ -541,10 +578,17 @@ function showQuestions(title, message, questions) {
   $("clarification-title").focus();
 }
 
+function showUnavailable(route) {
+  showQuestions("This request can’t run yet", "Check again once each step has a connected agent. Your request is still a draft.", []);
+  $("request-availability").innerHTML = availabilityRows(route.steps);
+  $("unavailable-open-pool").hidden = !live;
+  $("unavailable-actions").hidden = false;
+}
+
 async function prepareRequest(button, errorId, sample) {
   if (routePending) return;
   routePending = true;
-  button.disabled = true;
+  button.setAttribute("aria-disabled", "true");
   requestInput.readOnly = true;
   const oldLabel = button.firstChild.textContent;
   button.firstChild.textContent = "Checking your request… ";
@@ -563,7 +607,7 @@ async function prepareRequest(button, errorId, sample) {
       return;
     }
     if (route.status === "unavailable") {
-      showQuestions("No agents available", route.title + " needs a connected agent. Edit your request or try again later.", []);
+      showUnavailable(route);
       return;
     }
     if (route.status === "clarify") {
@@ -605,7 +649,7 @@ async function prepareRequest(button, errorId, sample) {
   } finally {
     requestInput.readOnly = false;
     button.firstChild.textContent = oldLabel;
-    button.disabled = false;
+    button.removeAttribute("aria-disabled");
     routePending = false;
   }
 }
@@ -613,6 +657,9 @@ async function prepareRequest(button, errorId, sample) {
 $("request-form").addEventListener("submit", (event) => {
   event.preventDefault();
   void prepareRequest($("interpret"), "request-error");
+});
+$("check-availability").addEventListener("click", (event) => {
+  void prepareRequest(event.currentTarget, "unavailable-error");
 });
 
 $("details-form").addEventListener("submit", (event) => {
@@ -1081,15 +1128,12 @@ try {
   tokenSymbol = config.tokenSymbol;
   $("fee-unit").textContent = tokenSymbol;
   $("pool-panel").hidden = !live;
+  $("agent-pool-open").hidden = !live;
   $("sample-panel").hidden = live;
   $("sample-examples").hidden = live;
   if (!live) {
     $("request-hint").textContent = "Use sample data for integration tests.";
     $("funding-note").textContent = "This test run uses test funds. Eligible test workers can see the task inputs.";
-  } else {
-    $("pool-count").textContent = config.eligible;
-    agentDirectory.addEventListener("toggle", () => { if (agentDirectory.open) void refreshAgentPool(); });
-    setInterval(() => void refreshAgentPool(), 5000);
   }
   if (config.sessionId) {
     jobStorage = localStorage;
@@ -1100,6 +1144,21 @@ try {
     definition.id, definition.input === "brief" ? { title: categoryLabels.get(definition.category) } : definition,
   ]));
   if (live) {
+    renderWorkAvailability(config);
+    setInterval(() => {
+      void refreshWorkAvailability();
+      void refreshAgentPool();
+    }, 5000);
+    for (const id of ["agent-pool-open", "unavailable-open-pool"]) {
+      $(id).addEventListener("click", (event) => openAgentPool(event.currentTarget));
+    }
+    $("agent-pool-close").addEventListener("click", () => agentDirectory.close());
+    agentDirectory.addEventListener("close", () => {
+      if (!agentPoolOpener?.closest("[hidden]")) agentPoolOpener?.focus();
+      else if (!$("confirmation").hidden) $("confirmation-title").focus();
+      else if (!$("clarification").hidden) $("clarification-title").focus();
+      else $("agent-pool-open").focus();
+    });
     $("agent-capability-options").innerHTML = [...definitions].map(([id, { title }]) =>
       '<label class="agent-option"><input type="checkbox" name="capability" value="' + escape(id) + '">' + escape(title) + "</label>",
     ).join("");

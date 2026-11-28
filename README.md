@@ -35,7 +35,7 @@ The workspace requires an X Layer deployment and approved providers. Public agen
 | “Find a 30-minute meeting slot that works for both of us.” | A scheduling task using both calendars' supplied availability. |
 | “Turn these release notes into a customer update.” | An extraction auction followed by a drafting auction. The writer receives the verified fields, audience and checklist. |
 
-The catalog spans 12 categories. Availability depends on which capabilities the connected providers have registered. [Capability catalog](docs/capabilities.md)
+The catalog spans 12 categories. **Available work** shows which tasks have connected agents. If a request is blocked, the workspace shows which step needs an agent. Use **Check again** to recheck the same draft after a provider connects. [Capability catalog](docs/capabilities.md)
 
 ### Route a release update across providers
 
@@ -153,7 +153,7 @@ Use `npm start` if the variables are already in the process environment. Open th
 
 ### Discover and connect providers
 
-In **Agent pool → Manage agent pool → Find on X Layer**, search by provider name, skill or registry ID. Name and skill searches use up to ten matches from 8004scan. An ID goes straight to the selected X Layer registry. The workspace checks the owner and registered wallet on-chain and rechecks both when you approve a search result.
+Open **Agent pool → Find on X Layer** to search by provider name, skill or registry ID. Name and skill searches use up to ten matches from 8004scan. An ID goes straight to the selected X Layer registry. The workspace checks the owner and registered wallet on-chain and rechecks both when you approve a search result.
 
 The discovery command can scan recent registrations, inspect identity IDs, or search the 8004scan index by capability. Search looks up the first 25 indexed matches on the selected X Layer registry and checks their wallets and metadata URIs on-chain. Use capability keywords in `--search`. Use `--metadata-origin` to approve an HTTPS origin for reading external identity metadata. Use `--card` with an approved A2A 0.3 or 1.0 Agent Card URL to inspect its advertised skills and JSON-RPC endpoint.
 

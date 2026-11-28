@@ -21,6 +21,7 @@
       </div>
       <div class="top-actions">
         <button type="button" class="secondary new-job" id="new-intent" hidden>New request</button>
+        <button type="button" class="secondary pool-link" id="agent-pool-open" aria-haspopup="dialog" hidden>Agent pool</button>
         <details class="history" id="job-history">
           <summary>Your jobs<span id="job-count" hidden></span></summary>
           <div class="history-panel">
@@ -28,8 +29,8 @@
             <ul class="job-list" id="job-list" aria-label="Previously submitted jobs" hidden></ul>
           </div>
         </details>
-        <span class="environment"><span class="signal" aria-hidden="true"></span><span id="environment-label">Connecting</span></span>
       </div>
+      <span class="environment"><span class="signal" aria-hidden="true"></span><span id="environment-label">Connecting</span></span>
     </div>
   </header>
 
@@ -50,21 +51,13 @@
           </div>
         </form>
       </div>
-      <section class="sample-panel" id="pool-panel" aria-labelledby="pool-heading">
-        <h2 id="pool-heading">Agent pool</h2>
-        <div class="sample-result">
-          <span>Approved agents connected</span>
-          <strong id="pool-count">Checking…</strong>
-        </div>
-        <p class="pool-note">Agents publish which tasks they can take. We compare eligible offers and share your inputs with the selected agent.</p>
-        <details class="agent-directory" id="agent-directory">
-          <summary>Manage agent pool</summary>
-          <div class="agent-directory-actions">
-            <button class="secondary sample-action" type="button" id="registry-open">Find on X Layer</button>
-            <button class="secondary sample-action" type="button" id="agent-add">Approve an agent</button>
-          </div>
-          <p class="directory-message" id="agent-list-message" role="status">Loading agents…</p>
-          <ul class="agent-list" id="agent-list" role="list" aria-label="Approved agents" hidden></ul>
+      <section class="card work-availability" id="pool-panel" aria-labelledby="pool-heading" hidden>
+        <h2 id="pool-heading">Available work</h2>
+        <p class="availability-summary" id="pool-count" role="status">Checking connected agents…</p>
+        <ul class="availability-list" id="available-tasks" role="list" aria-label="Tasks with connected agents" hidden></ul>
+        <details id="more-available-tasks" hidden>
+          <summary>More available tasks</summary>
+          <ul class="availability-list" id="additional-tasks" role="list" aria-label="Additional tasks with connected agents"></ul>
         </details>
       </section>
       <section class="sample-panel" id="sample-panel" aria-labelledby="sample-heading" hidden>
@@ -101,6 +94,14 @@
       <button type="button" class="back" data-edit>← Edit request</button>
       <h1 class="section-title" id="clarification-title" tabindex="-1"></h1>
       <p class="section-description" id="clarification-message"></p>
+      <div id="unavailable-actions" hidden>
+        <ul class="availability-list" id="request-availability" role="list" aria-label="Availability by step"></ul>
+        <p class="form-error" id="unavailable-error" role="alert" hidden></p>
+        <div class="availability-actions">
+          <button class="primary" type="button" id="check-availability">Check again</button>
+          <button class="secondary" type="button" id="unavailable-open-pool" aria-haspopup="dialog">Open agent pool</button>
+        </div>
+      </div>
       <form id="details-form" autocomplete="off">
         <div id="detail-fields"></div>
         <p id="details-error" class="form-error" role="alert" hidden></p>
@@ -146,7 +147,7 @@
             </div>
             <label class="task-control review-criteria" id="criteria-input" hidden>
               <span>Acceptance checklist</span>
-              <textarea id="criteria" name="criteria" rows="2" maxlength="648" aria-describedby="criteria-hint"></textarea>
+              <textarea id="criteria" name="criteria" rows="4" maxlength="648" aria-describedby="criteria-hint"></textarea>
               <span class="input-hint" id="criteria-hint">Use one criterion per line. Escrow refunds if the review deadline passes.</span>
             </label>
             <p class="input-hint funding-note" id="funding-note">Delegating locks the maximum fee from the operator wallet. Only the selected agent receives the task inputs.</p>
@@ -181,7 +182,7 @@
             </label>
             <label class="task-control review-criteria">
               <span>Acceptance checklist</span>
-              <textarea id="draft-criteria" name="criteria" rows="2" maxlength="648" required>Use the verified project, release, and owner.
+              <textarea id="draft-criteria" name="criteria" rows="4" maxlength="648" required>Use the verified project, release, and owner.
 Write a short update for the intended audience.</textarea>
             </label>
             <div class="terms">
@@ -242,6 +243,19 @@ Write a short update for the intended audience.</textarea>
     </details>
     <div id="toast" class="toast" role="status" hidden></div>
   </main>
+  <dialog id="agent-directory" class="card agent-editor" aria-labelledby="agent-directory-title">
+    <div class="agent-directory-heading">
+      <h2 id="agent-directory-title">Agent pool</h2>
+      <button class="secondary" type="button" id="agent-pool-close">Close</button>
+    </div>
+    <div class="agent-directory-actions">
+      <button class="secondary" type="button" id="registry-open" aria-haspopup="dialog">Find on X Layer</button>
+      <button class="secondary" type="button" id="agent-add" aria-haspopup="dialog">Approve an agent</button>
+    </div>
+    <p class="agent-pool-feedback" id="agent-pool-feedback" role="status"></p>
+    <p class="directory-message" id="agent-list-message" role="status">Loading agents…</p>
+    <ul class="agent-list" id="agent-list" role="list" aria-label="Approved agents" hidden></ul>
+  </dialog>
   <dialog id="registry-search" class="card agent-editor" aria-labelledby="registry-title">
     <h2 id="registry-title">Find agents on X Layer</h2>
     <form id="registry-form">
