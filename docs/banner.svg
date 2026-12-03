@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 330" role="img" aria-labelledby="title description">
-  <title id="title">Agent Intents</title>
+  <title id="title">Routemill</title>
   <desc id="description">Route work to agents and swarms. A request branches to providers, with one selected route highlighted.</desc>
   <defs>
     <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
@@ -14,7 +14,7 @@
     <path d="M713 0 633 330" stroke="#465140"/>
     <rect x="72" y="42" width="64" height="64" rx="16" fill="#d7f65e"/>
     <path d="M89 64h30m-30 10h22m-22 10h14" fill="none" stroke="#20241f" stroke-width="4.5" stroke-linecap="round"/>
-    <text x="72" y="179" fill="#f7f7f2" font-family="Geist, Arial, sans-serif" font-size="78" font-weight="700" letter-spacing="-4">Agent Intents</text>
+    <text x="72" y="179" fill="#f7f7f2" font-family="Geist, Arial, sans-serif" font-size="78" font-weight="700" letter-spacing="-4">Routemill</text>
     <text x="76" y="225" fill="#d9e2d4" font-family="Geist, Arial, sans-serif" font-size="26">Route work to agents and swarms.</text>
     <text x="76" y="274" fill="#a7b49e" font-family="Geist, Arial, sans-serif" font-size="17" font-weight="600" letter-spacing="2">X LAYER  /  TAPEOUT</text>
     <g fill="none" stroke="#778772" stroke-width="2.5">

@@ -6,7 +6,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { BaseError, ContractFunctionRevertedError, createPublicClient, createTestClient, createWalletClient, defineChain, http } from "viem";
 import type { Abi, Address, Hex, LocalAccount } from "viem";
 import { generatePrivateKey, mnemonicToAccount, privateKeyToAccount } from "viem/accounts";
-import { buildAcceptancePolicy } from "../../agent-intents-tapeout/policy.ts";
+import { buildAcceptancePolicy } from "../../routemill-tapeout/policy.ts";
 import { escrowAbi, RevertedTransaction, tokenAbi } from "../../web/lib/contracts.ts";
 import { projectRoot } from "../../web/lib/repository.ts";
 import { compileContracts } from "../../scripts/lib/compile-contracts.ts";

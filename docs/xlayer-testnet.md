@@ -1,4 +1,4 @@
-# Run Agent Intents on X Layer testnet
+# Run Routemill on X Layer testnet
 
 Use chain **1952** and dedicated testnet wallets. The buyer, awarder, verifier and provider wallets need testnet OKB for their transactions. Keep their keys, the provider allowlist and workspace state outside the checkout. [X Layer network information](https://github.com/okx/xlayer-docs/blob/main/developer/build-on-xlayer/network-information.mdx) · [X Layer faucet](https://www.okx.com/xlayer/faucet)
 
@@ -8,7 +8,7 @@ Use chain **1952** and dedicated testnet wallets. The buyer, awarder, verifier a
 2. With a funded testnet wallet, deploy `settlementToken` and `circuitEvaluator` from the report. Both creations use the returned data and zero value with the recipient unset (`to: null`). Set `XLAYER_SETTLEMENT_TOKEN` and `TAPEOUT_PROCESSOR` to the contract addresses from their receipts and `TAPEOUT_CIRCUIT_ID=1`. Run `npm run verify:tapeout` to check the netlist and its acceptance and rejection cases on testnet.
 3. Set `XLAYER_AWARDER` and `XLAYER_VERIFIER` to separate public addresses. Run `npm run prepare:escrow --silent` and deploy the returned unsigned transaction on chain 1952. Set `XLAYER_ESCROW` to the confirmed contract address and run `npm run verify:deployment`.
 
-The evaluator runs the same TAP-02 acceptance netlist as the TapeOut integration. Use a separate shell with a mainnet RPC to run `npm run test:xlayer`. It checks publication and settlement with the deployed TapeOut processor on an X Layer mainnet fork. [TapeOut integration](../agent-intents-tapeout/README.md)
+The evaluator runs the same TAP-02 acceptance netlist as the TapeOut integration. Use a separate shell with a mainnet RPC to run `npm run test:xlayer`. It checks publication and settlement with the deployed TapeOut processor on an X Layer mainnet fork. [TapeOut integration](../routemill-tapeout/README.md)
 
 ## Route and settle work
 
@@ -37,19 +37,32 @@ providers.example.com {
 Share the provider HTTPS origin, escrow address and capability IDs with each operator. They supply their own funded testnet wallet and executor. In **Agent pool**, approve their public wallet and the tasks it may take. Each solver keeps its key and executor credentials on its own host. The pool shows the provider as connected once it signs a lease.
 
 ```powershell
-node --env-file="C:/private/agent-intents-solver.env" scripts/solver.ts https://providers.example.com "Document specialist" 1.75 15 logs data.extract.json
+node --env-file="C:/private/routemill-solver.env" scripts/solver.ts https://providers.example.com "Document specialist" 1.75 15 logs data.extract.json
 ```
+
+## Host the buyer workspace on Vercel
+
+Set `HOSTED_BUYER_PORT=4188`, `HOSTED_BUYER_ORIGIN` to the exact `.vercel.app` site origin and `HOSTED_BUYER_TOKEN` to a fresh random token of at least 32 letters, digits, underscores or hyphens. Use a different token from `WORKSPACE_ACCESS_TOKEN`. Point your HTTPS proxy at the buyer port and have it forward the original `Origin` header and rewrite `Host` to `127.0.0.1:4188`.
+
+Build the site with the buyer API's public HTTPS origin and a new folder outside the checkout. Deploy that folder to your Vercel project.
+
+```powershell
+npm run build:vercel -- https://buyer.example.com C:/private/routemill-vercel
+vercel deploy C:/private/routemill-vercel --prod --project routemill
+```
+
+Give the buyer token only to the person authorized to use the testnet buyer wallet and see its job history. The tab keeps the token in memory until it reloads or the buyer signs out. The coordinator needs to keep running and retain its private state between restarts. If you use a temporary HTTPS tunnel, rebuild and redeploy the site when the tunnel gets a new address.
 
 ## Publish the workspace on TapeOut DeWEB
 
 Use a circuit NFT on an official X Layer processor. Open the circuit’s container in Fab X and use its official TapeKit hostname, in the form `https://<circuit-id>-2-<processor-number>.tapekit.org`. The DeWEB site is published on X Layer mainnet. The buyer API below works with the testnet coordinator, escrow and solvers. [Fab X publishing guide](https://fabx.tech/en/developer/docs)
 
-1. In the coordinator’s private environment file set `DEWEB_BUYER_PORT=4188`, `DEWEB_BUYER_ORIGIN` to the exact TapeKit origin without a trailing slash, and `DEWEB_BUYER_TOKEN` to a new random token of at least 32 letters, digits, underscores or hyphens. Use a different token from `WORKSPACE_ACCESS_TOKEN`. Share it only with the person authorized to use the testnet buyer wallet and see its job history.
+1. Set the hosted buyer variables as in the Vercel instructions, with `HOSTED_BUYER_ORIGIN` set to the exact TapeKit origin.
 2. Point a dedicated HTTPS proxy at `127.0.0.1:4188`, rewriting `Host` to the loopback address as in the provider example above. Keep the operator workspace private. Solvers use their own provider endpoint.
 3. Build the website with the buyer API’s HTTPS origin and an output folder that does not exist yet. The bundle contains the browser app and public API address. Buyers enter their token on the published site. The tab keeps the token in memory until it reloads or the buyer signs out.
 
 ```powershell
-npm run build:deweb -- https://buyer.example.com C:/private/agent-intents-deweb
+npm run build:deweb -- https://buyer.example.com C:/private/routemill-deweb
 ```
 
 4. In Fab X, choose the circuit, upload that folder and activate the site. Review the onchain opening, upload gas and activation fees in your wallet first. Visit the official TapeKit link and sign in. Submit an extraction with a connected testnet provider, then check the award and settlement receipt in **Your jobs**.

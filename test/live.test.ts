@@ -24,15 +24,15 @@ test("live startup requires an explicit deployment instead of falling back to fi
   await assert.rejects(loadLiveConfiguration({}), /Live workspace configuration.*XLAYER_ESCROW/);
 });
 
-test("a DeWEB buyer can request routing without access to operator or solver routes", async () => {
+test("a Vercel buyer can request routing without access to operator or solver routes", async () => {
   const chain = await startChain({ chainId: 1952 });
   const exchange = createExchange(chain, 1000, undefined, { allowlist: {}, save() {} });
-  const origin = "https://123-2-4.tapekit.org";
+  const origin = "https://routemill.vercel.app";
   const operator = "Basic " + Buffer.from("operator:local-test").toString("base64");
   const authorization = "Bearer " + "a".repeat(43);
   const assetBody = { "index.html": Buffer.alloc(0), "globals.css": Buffer.alloc(0), "app.js": Buffer.alloc(0) };
   const settings = { chain, exchange, live: true, testFixtures: false, access: Buffer.from(operator), assetBody,
-    dewebBuyer: { origin, access: Buffer.from(authorization) } };
+    hostedBuyer: { origin, access: Buffer.from(authorization) } };
   const server = createServer(workspaceHandler(settings));
   try {
     await new Promise<void>((resolve, reject) => {
@@ -50,7 +50,7 @@ test("a DeWEB buyer can request routing without access to operator or solver rou
     assert.equal(preflight.status, 204);
     assert.equal(preflight.headers.get("access-control-allow-origin"), origin);
     assert.match(preflight.headers.get("access-control-allow-headers") ?? "", /Authorization/i);
-    const foreign = await fetch(url + "/api/catalog", { headers: { ...headers, Origin: "https://124-2-4.tapekit.org" } });
+  const foreign = await fetch(url + "/api/catalog", { headers: { ...headers, Origin: "https://other-workspace.vercel.app" } });
     assert.equal(foreign.status, 403);
     assert.equal(foreign.headers.get("access-control-allow-origin"), null);
     assert.equal((await fetch(url + "/api/catalog", { headers: { Origin: origin } })).status, 401);
@@ -150,12 +150,12 @@ test("an operator admits an independent provider and can withdraw access while a
     }
     return reply;
   });
-  const directory = await mkdtemp(join(tmpdir(), "agent-intents-approvals-"));
+  const directory = await mkdtemp(join(tmpdir(), "routemill-approvals-"));
   const chain = await connectLiveChain({
     XLAYER_NETWORK: "testnet", XLAYER_RPC_URL: ledger.rpcUrl, XLAYER_ESCROW: ledger.escrow,
     XLAYER_SETTLEMENT_TOKEN: ledger.token, TAPEOUT_PROCESSOR: ledger.processor, TAPEOUT_CIRCUIT_ID: ledger.circuitId,
     LIVE_BUYER_PRIVATE_KEY: key(ledger.buyer), LIVE_AWARDER_PRIVATE_KEY: key(ledger.coordinator),
-    LIVE_VERIFIER_PRIVATE_KEY: key(ledger.verifier), WORKSPACE_ACCESS_TOKEN: "operator-local-test-only", AGENT_INTENTS_STATE_DIR: directory,
+    LIVE_VERIFIER_PRIVATE_KEY: key(ledger.verifier), WORKSPACE_ACCESS_TOKEN: "operator-local-test-only", ROUTEMILL_STATE_DIR: directory,
   }).catch(async (error) => {
     ledger.stop();
     await rm(directory, { recursive: true, force: true });
@@ -295,7 +295,7 @@ test("a DeWEB buyer settles work through the provider listener while operator ro
   const server = createServer(workspaceHandler({ ...settings, providersOnly: true }));
   const origin = "https://123-2-4.tapekit.org";
   const buyerAccess = "Bearer " + "b".repeat(43);
-  const buyer = createServer(workspaceHandler({ ...settings, dewebBuyer: { origin, access: Buffer.from(buyerAccess) } }));
+  const buyer = createServer(workspaceHandler({ ...settings, hostedBuyer: { origin, access: Buffer.from(buyerAccess) } }));
   try {
     async function listen(listener: typeof server) {
       await new Promise<void>((resolve, reject) => {
@@ -610,7 +610,7 @@ test("an expired provider is skipped and the next eligible offer settles", async
 
 test("the live exchange filters leases, hides work before award, and journals idempotent requests", async () => {
   const chain = await startChain();
-  const directory = await mkdtemp(join(tmpdir(), "agent-intents-live-"));
+  const directory = await mkdtemp(join(tmpdir(), "routemill-live-"));
   const binding = chain.escrow + ":integration-test";
   const state = openLiveState(directory, binding);
   const [allowed, other] = chain.solvers;

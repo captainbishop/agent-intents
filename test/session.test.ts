@@ -7,7 +7,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { startTestApplication } from "../web/app/server.ts";
 
 test("a reviewed job resumes on the same escrow after a saved restart", async () => {
-  const sessionDir = await mkdtemp(join(tmpdir(), "agent-intents-session-"));
+  const sessionDir = await mkdtemp(join(tmpdir(), "routemill-session-"));
   const settings = { port: 0, bidWindowMs: 1000, sessionDir };
   const source = JSON.stringify({ audience: "Pilot team", topic: "Training starts on Monday.", nextStep: "Review the session notes." });
   const checklist = ["Mention the start day and the preparation step."];

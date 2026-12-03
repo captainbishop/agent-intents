@@ -11,6 +11,6 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["web/**/*.ts", "agent-intents-tapeout/**/*.ts", "scripts/**/*.ts", "test/**/*.ts"],
+  "include": ["web/**/*.ts", "routemill-tapeout/**/*.ts", "scripts/**/*.ts", "test/**/*.ts"],
   "exclude": ["**/node_modules"]
 }

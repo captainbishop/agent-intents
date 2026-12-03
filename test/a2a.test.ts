@@ -79,7 +79,7 @@ for (const { name, status, code, mismatched, expectedError } of [
 }
 
 test("the adapter resumes the awarded A2A task and preserves its exact deliverable across restarts", async ({ mock }) => {
-  const directory = await mkdtemp(join(tmpdir(), "agent-intents-a2a-"));
+  const directory = await mkdtemp(join(tmpdir(), "routemill-a2a-"));
   const dispatch = join(directory, "dispatch.json");
   const request = job();
   const methods: string[] = [];
@@ -121,7 +121,7 @@ test("the adapter resumes the awarded A2A task and preserves its exact deliverab
 });
 
 test("A2A 1.0 dispatch resumes the advertised endpoint and tenant after restart", async ({ mock }) => {
-  const directory = await mkdtemp(join(tmpdir(), "agent-intents-a2a-"));
+  const directory = await mkdtemp(join(tmpdir(), "routemill-a2a-"));
   const dispatch = join(directory, "dispatch.json");
   const request = job();
   const methods: string[] = [];
@@ -172,7 +172,7 @@ test("A2A 1.0 dispatch resumes the advertised endpoint and tenant after restart"
 });
 
 test("an A2A 1.0 text-only provider can return a reviewed deliverable", async ({ mock }) => {
-  const directory = await mkdtemp(join(tmpdir(), "agent-intents-a2a-"));
+  const directory = await mkdtemp(join(tmpdir(), "routemill-a2a-"));
   const draft = { capability: "commission.communication", source: "Draft an update for Atlas 2.1.",
     checklist: ["Use the release number."] } as const;
   const draftSettings = { cardUrl, skills: { [draft.capability]: "write-draft" } };
@@ -205,7 +205,7 @@ test("an A2A 1.0 text-only provider can return a reviewed deliverable", async ({
 });
 
 test("A2A document extraction resumes and reads fields wrapped in a JSON result", async ({ mock }) => {
-  const directory = await mkdtemp(join(tmpdir(), "agent-intents-a2a-"));
+  const directory = await mkdtemp(join(tmpdir(), "routemill-a2a-"));
   const dispatch = join(directory, "dispatch.json");
   const request = job();
   const extractionSettings = { cardUrl, skills: { [extractCapability]: { id: "text-to-json", format: "json-result" } } };
@@ -255,7 +255,7 @@ test("A2A document extraction resumes and reads fields wrapped in a JSON result"
 });
 
 test("an A2A drafting specialist receives the handoff brief as text and returns a draft for review", async ({ mock }) => {
-  const directory = await mkdtemp(join(tmpdir(), "agent-intents-a2a-"));
+  const directory = await mkdtemp(join(tmpdir(), "routemill-a2a-"));
   const dispatch = join(directory, "dispatch.json");
   const handoff = { audience: "Customers", checklist: ["Include the release number.", "Name the owner."] };
   const draftWork = draftingWork(handoff, { kind: "fields", fields: artifact.fields });
@@ -297,7 +297,7 @@ test("an A2A drafting specialist receives the handoff brief as text and returns 
 });
 
 test("the adapter rejects an artifact for a different capability", async ({ mock }) => {
-  const directory = await mkdtemp(join(tmpdir(), "agent-intents-a2a-"));
+  const directory = await mkdtemp(join(tmpdir(), "routemill-a2a-"));
   mock.method(globalThis, "fetch", async (_url: URL, init?: RequestInit) => {
     if (!init?.method) return Response.json(card);
     const { id } = JSON.parse(String(init.body));
@@ -313,7 +313,7 @@ test("the adapter rejects an artifact for a different capability", async ({ mock
 });
 
 test("an uncertain A2A send is never replayed as a new task", async ({ mock }) => {
-  const directory = await mkdtemp(join(tmpdir(), "agent-intents-a2a-"));
+  const directory = await mkdtemp(join(tmpdir(), "routemill-a2a-"));
   const dispatch = join(directory, "dispatch.json");
   const request = job();
   let sends = 0;
@@ -332,7 +332,7 @@ test("an uncertain A2A send is never replayed as a new task", async ({ mock }) =
 });
 
 test("an A2A payment response stops the same dispatch across restarts", async ({ mock }) => {
-  const directory = await mkdtemp(join(tmpdir(), "agent-intents-a2a-"));
+  const directory = await mkdtemp(join(tmpdir(), "routemill-a2a-"));
   const dispatch = join(directory, "dispatch.json");
   const request = job();
   let sends = 0;

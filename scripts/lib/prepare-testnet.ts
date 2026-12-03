@@ -1,6 +1,6 @@
 import { encodeDeployData } from "viem";
 import type { Address } from "viem";
-import { buildAcceptancePolicy } from "../../agent-intents-tapeout/policy.ts";
+import { buildAcceptancePolicy } from "../../routemill-tapeout/policy.ts";
 import { checkXLayerBlock, readXLayerBlock } from "../../web/lib/deployment.ts";
 import type { DeploymentReader } from "../../web/lib/deployment.ts";
 import { compileArtifact } from "./compile-contracts.ts";

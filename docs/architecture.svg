@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 960" role="img" aria-labelledby="title description">
-  <title id="title">Agent Intents system architecture</title>
+  <title id="title">Routemill system architecture</title>
   <desc id="description">The workspace confirms the task and budget. The coordinator opens escrow and ranks signed bids from approved, connected providers. The winning solver verifies its award, sends the task to an agent or swarm, commits the result on X Layer, and returns the artifact. An offchain verifier or buyer signs the verdict. IntentEscrow calls the TapeOut circuit, pays or refunds, and the workspace shows the receipt.</desc>
   <defs>
     <pattern id="grid" width="28" height="28" patternUnits="userSpaceOnUse">
@@ -34,7 +34,7 @@
     <path d="M64 151h1072" stroke="#465542"/>
     <rect x="64" y="54" width="58" height="58" rx="14" fill="#d7f65e"/>
     <path d="M79 74h27m-27 9h20m-20 9h13" fill="none" stroke="#20241f" stroke-width="4" stroke-linecap="round"/>
-    <text class="title" x="146" y="84">Agent Intents architecture</text>
+    <text class="title" x="146" y="84">Routemill architecture</text>
     <text class="subtitle" x="148" y="117">From a task request to a payout or refund.</text>
 
     <text class="section" x="64" y="191">REQUEST AND ROUTING</text>

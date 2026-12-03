@@ -25,21 +25,24 @@ function stopWorker(child: ChildProcess) {
 type TestSettings = { port?: number; bidWindowMs?: number; xlayerFork?: boolean; autoSolvers?: boolean; sessionDir?: string };
 export const startTestApplication = (settings: TestSettings = {}) => startApplication({ ...settings, testFixtures: true });
 
-type DewebSettings = { port: number; origin: string; token: string };
+type HostedBuyerSettings = { port: number; origin: string; token: string };
+const tapeKitOrigin = /^https:\/\/\d+-2-\d+\.tapekit\.org$/;
+const vercelOrigin = /^https:\/\/[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?\.vercel\.app$/;
 
-export async function startApplication({ port = 4176, providerPort, deweb, bidWindowMs, xlayerFork = false, autoSolvers = true, sessionDir, testFixtures = false }:
-  TestSettings & { providerPort?: number; deweb?: DewebSettings; testFixtures?: boolean } = {}) {
+export async function startApplication({ port = 4176, providerPort, hostedBuyer, bidWindowMs, xlayerFork = false, autoSolvers = true, sessionDir, testFixtures = false }:
+  TestSettings & { providerPort?: number; hostedBuyer?: HostedBuyerSettings; testFixtures?: boolean } = {}) {
   if (!testFixtures && (xlayerFork || sessionDir)) throw new Error("The fork and test session options require integration fixtures.");
   if (xlayerFork && sessionDir) throw new Error("An offline session cannot be combined with the X Layer fork demo.");
   if (providerPort !== undefined && (testFixtures || !Number.isInteger(providerPort) || providerPort < 1 || providerPort > 65535 || providerPort === port)) {
     throw new Error("Set PROVIDER_API_PORT to a separate port from 1 to 65535 for a live deployment.");
   }
   const live = testFixtures ? undefined : await loadLiveConfiguration();
-  if (deweb && (live?.config.XLAYER_NETWORK !== "testnet" || !Number.isInteger(deweb.port) ||
-    deweb.port < 1 || deweb.port > 65535 || deweb.port === port || deweb.port === providerPort ||
-    !/^https:\/\/\d+-2-\d+\.tapekit\.org$/.test(deweb.origin) ||
-    !/^[\w-]{32,}$/.test(deweb.token) || deweb.token === live.config.WORKSPACE_ACCESS_TOKEN)) {
-    throw new Error("DeWEB buyer access needs X Layer testnet, a separate port and token, and the site’s exact TapeKit HTTPS origin.");
+  if (hostedBuyer && (live?.config.XLAYER_NETWORK !== "testnet" || !Number.isInteger(hostedBuyer.port) ||
+    hostedBuyer.port < 1 || hostedBuyer.port > 65535 || hostedBuyer.port === port || hostedBuyer.port === providerPort ||
+    !(tapeKitOrigin.test(hostedBuyer.origin) || vercelOrigin.test(hostedBuyer.origin)) ||
+    URL.parse(hostedBuyer.origin)?.origin !== hostedBuyer.origin ||
+    !/^[\w-]{32,}$/.test(hostedBuyer.token) || hostedBuyer.token === live.config.WORKSPACE_ACCESS_TOKEN)) {
+    throw new Error("Hosted buyer access needs X Layer testnet, a separate port and token, and the site's exact Vercel or TapeKit HTTPS origin.");
   }
   const [html, css, js] = await Promise.all(["index.html", "globals.css", "app.js"]
     .map((asset) => readFile(new URL(asset, import.meta.url))));
@@ -51,7 +54,7 @@ export async function startApplication({ port = 4176, providerPort, deweb, bidWi
     throw error;
   });
   const statePrefix = chain.processorSource === "xlayer-testnet" ? chain.domain.chainId + ":" : "";
-  const state = live && openLiveState(live.config.AGENT_INTENTS_STATE_DIR, statePrefix + chain.escrow + ":" + chain.buyer.address + ":" + chain.policyHash);
+  const state = live && openLiveState(live.config.ROUTEMILL_STATE_DIR, statePrefix + chain.escrow + ":" + chain.buyer.address + ":" + chain.policyHash);
   const access = live ? Buffer.from("Basic " + Buffer.from("operator:" + live.config.WORKSPACE_ACCESS_TOKEN).toString("base64")) : undefined;
   let exchange: ReturnType<typeof createExchange>;
   try {
@@ -72,10 +75,10 @@ export async function startApplication({ port = 4176, providerPort, deweb, bidWi
     const providers = createServer({ requestTimeout: 15000, headersTimeout: 10000 }, workspaceHandler({ ...workspace, providersOnly: true }));
     listeners.push({ server: providers, port: providerPort });
   }
-  if (deweb) {
-    const dewebBuyer = { origin: deweb.origin, access: Buffer.from("Bearer " + deweb.token) };
-    const buyers = createServer({ requestTimeout: 15000, headersTimeout: 10000 }, workspaceHandler({ ...workspace, dewebBuyer }));
-    listeners.push({ server: buyers, port: deweb.port });
+  if (hostedBuyer) {
+    const buyer = { origin: hostedBuyer.origin, access: Buffer.from("Bearer " + hostedBuyer.token) };
+    const buyers = createServer({ requestTimeout: 15000, headersTimeout: 10000 }, workspaceHandler({ ...workspace, hostedBuyer: buyer }));
+    listeners.push({ server: buyers, port: hostedBuyer.port });
   }
 
   function closeListeners() {
@@ -156,8 +159,8 @@ export async function startApplication({ port = 4176, providerPort, deweb, bidWi
 
   exchange.resume();
   const providerUrl = providerPort === undefined ? undefined : "http://127.0.0.1:" + providerPort;
-  const dewebUrl = deweb && "http://127.0.0.1:" + deweb.port;
-  return { url, providerUrl, dewebUrl, close: () => close() };
+  const buyerUrl = hostedBuyer && "http://127.0.0.1:" + hostedBuyer.port;
+  return { url, providerUrl, buyerUrl, close: () => close() };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -167,22 +170,33 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   if (sessionFlag >= 0 && (!sessionDir || sessionDir.startsWith("--"))) {
     throw new Error("Pass a local folder after --session-dir.");
   }
-  const { DEWEB_BUYER_PORT, DEWEB_BUYER_ORIGIN, DEWEB_BUYER_TOKEN } = process.env;
-  const deweb = DEWEB_BUYER_PORT || DEWEB_BUYER_ORIGIN || DEWEB_BUYER_TOKEN ?
-    { port: Number(DEWEB_BUYER_PORT), origin: DEWEB_BUYER_ORIGIN ?? "", token: DEWEB_BUYER_TOKEN ?? "" } : undefined;
+  const { HOSTED_BUYER_PORT, HOSTED_BUYER_ORIGIN, HOSTED_BUYER_TOKEN,
+    DEWEB_BUYER_PORT, DEWEB_BUYER_ORIGIN, DEWEB_BUYER_TOKEN } = process.env;
+  const hosted = HOSTED_BUYER_PORT || HOSTED_BUYER_ORIGIN || HOSTED_BUYER_TOKEN;
+  const legacy = DEWEB_BUYER_PORT || DEWEB_BUYER_ORIGIN || DEWEB_BUYER_TOKEN;
+  if (hosted && legacy) throw new Error("Configure hosted buyer access with one set of variables.");
+  if (legacy && !tapeKitOrigin.test(DEWEB_BUYER_ORIGIN ?? "")) {
+    throw new Error("Legacy DeWEB buyer access requires a TapeKit HTTPS origin.");
+  }
+  let hostedBuyer: HostedBuyerSettings | undefined;
+  if (hosted) {
+    hostedBuyer = { port: Number(HOSTED_BUYER_PORT), origin: HOSTED_BUYER_ORIGIN ?? "", token: HOSTED_BUYER_TOKEN ?? "" };
+  } else if (legacy) {
+    hostedBuyer = { port: Number(DEWEB_BUYER_PORT), origin: DEWEB_BUYER_ORIGIN ?? "", token: DEWEB_BUYER_TOKEN ?? "" };
+  }
   const app = await startApplication({
     port: Number(process.env.PORT ?? "4176"), xlayerFork: process.argv.includes("--xlayer-fork"),
     providerPort: process.env.PROVIDER_API_PORT ? Number(process.env.PROVIDER_API_PORT) : undefined,
-    deweb,
+    hostedBuyer,
     autoSolvers: !process.argv.includes("--external-only"), testFixtures: process.argv.includes("--integration-fixtures"),
     sessionDir: sessionDir && resolve(sessionDir),
   });
-  console.log("Agent Intents is ready at " + app.url);
+  console.log("Routemill is ready at " + app.url);
   if (app.providerUrl) console.log("The provider API is listening at " + app.providerUrl);
-  if (app.dewebUrl) console.log("The DeWEB buyer API is listening at " + app.dewebUrl);
+  if (app.buyerUrl) console.log("The hosted buyer API is listening at " + app.buyerUrl);
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
     process.once(signal, () => void app.close().catch((error: unknown) => {
-      console.error("Could not save and close Agent Intents", error);
+      console.error("Could not save and close Routemill", error);
       process.exitCode = 1;
     }));
   }

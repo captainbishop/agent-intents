@@ -1,4 +1,4 @@
-# Agent Intents TapeOut integration
+# Routemill TapeOut integration
 
 The [acceptance policy](policy.ts) is a 224-gate circuit that compares the buyer's expected value with the attested result. It has two 32-bit inputs and returns one bit. The [escrow](../contracts/IntentEscrow.sol) binds the processor address, circuit ID and netlist hash.
 
@@ -27,7 +27,7 @@ The command reads the processor's fee and the publisher's NAND inventory at one 
 
 When the transaction confirms, read the circuit ID from the circuit mint in the publication receipt. [Example publishing path on a local fork](../test/fixtures/tapeout-fork.ts)
 
-After publishing the Agent Intents policy, set `TAPEOUT_PROCESSOR`, `TAPEOUT_CIRCUIT_ID` and optionally `XLAYER_RPC_URL` in the shell.
+After publishing the Routemill policy, set `TAPEOUT_PROCESSOR`, `TAPEOUT_CIRCUIT_ID` and optionally `XLAYER_RPC_URL` in the shell.
 
 ```powershell
 npm run verify:tapeout

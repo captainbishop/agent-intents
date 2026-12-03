@@ -66,7 +66,7 @@ type Workspace = {
   live: boolean;
   testFixtures: boolean;
   providersOnly?: boolean;
-  dewebBuyer?: { origin: string; access: Buffer };
+  hostedBuyer?: { origin: string; access: Buffer };
   access?: Buffer;
   sessionId?: string;
   assetBody: Record<(typeof assets)[keyof typeof assets][0], Buffer>;
@@ -79,7 +79,7 @@ function authorized(request: IncomingMessage, expected: Buffer) {
   return presented.length === expected.length && timingSafeEqual(expected, presented);
 }
 
-export function workspaceHandler({ chain, exchange, live, testFixtures, providersOnly = false, dewebBuyer, access, sessionId, assetBody }: Workspace): RequestListener {
+export function workspaceHandler({ chain, exchange, live, testFixtures, providersOnly = false, hostedBuyer, access, sessionId, assetBody }: Workspace): RequestListener {
   const testnet = chain.processorSource === "xlayer-testnet";
   const deployment = live ? (testnet ? chain.domain.chainId + "." : "") + chain.escrow + "." + chain.buyer.address : undefined;
   const registryNetwork = chain.domain.chainId === xLayerNetworks.testnet.chainId ? "testnet" :
@@ -100,10 +100,10 @@ export function workspaceHandler({ chain, exchange, live, testFixtures, provider
     const job = jobPath.exec(path);
     const action = job?.[2];
     const writesIntent = path === "/api/intents" || action === "review" || action === "refund" || action === "draft";
-    if (dewebBuyer) {
+    if (hostedBuyer) {
       response.setHeader("Vary", "Origin");
-      if (origin !== dewebBuyer.origin) return json(response, 403, { error: "Use the published DeWEB app." });
-      response.setHeader("Access-Control-Allow-Origin", dewebBuyer.origin);
+      if (origin !== hostedBuyer.origin) return json(response, 403, { error: "Open the published workspace." });
+      response.setHeader("Access-Control-Allow-Origin", hostedBuyer.origin);
       const buyerRoute = (verb: unknown) =>
         (verb === "GET" && (path === "/api/catalog" || path === "/api/jobs" || Boolean(job && (!action || action === "review")))) ||
         (verb === "POST" && (path === "/api/route" || writesIntent));
@@ -118,15 +118,15 @@ export function workspaceHandler({ chain, exchange, live, testFixtures, provider
         return;
       }
       if (!buyerRoute(method)) return json(response, 404, { error: "Buyer route unavailable." });
-      if (!authorized(request, dewebBuyer.access)) return json(response, 401, { error: "Check your buyer access token." });
+      if (!authorized(request, hostedBuyer.access)) return json(response, 401, { error: "Check your buyer access token." });
     } else if (origin && origin !== "http://" + host) {
       return json(response, 403, { error: "Cross-origin requests are disabled." });
     }
     const workerRoute = (method === "GET" && (path === "/api/catalog" || /^\/api\/solvers\/0x[\da-f]{40}\/jobs$/i.test(path))) ||
       (method === "POST" && (path === "/api/solvers" || action === "bids" || action === "results" || action === "payment-required"));
     if (providersOnly && !workerRoute) return json(response, 404, { error: "Provider route unavailable." });
-    if (!dewebBuyer && access && !workerRoute && !authorized(request, access)) {
-      response.setHeader("WWW-Authenticate", 'Basic realm="Agent Intents workspace", charset="UTF-8"');
+    if (!hostedBuyer && access && !workerRoute && !authorized(request, access)) {
+      response.setHeader("WWW-Authenticate", 'Basic realm="Routemill workspace", charset="UTF-8"');
       return json(response, 401, { error: "Sign in to the workspace as the operator." });
     }
     const expectedDeployment = request.headers["x-workspace-deployment"];

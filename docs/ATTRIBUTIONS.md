@@ -1,6 +1,6 @@
 # External code, libraries and services
 
-Agent Intents uses the following upstream projects. Installed packages retain their own licenses and notices. The [root](../package-lock.json) and [web](../web/package-lock.json) locks record the dependency versions.
+Routemill uses the following upstream projects. Installed packages retain their own licenses and notices. The [root](../package-lock.json) and [web](../web/package-lock.json) locks record the dependency versions.
 
 | Project | Use |
 | --- | --- |
@@ -14,4 +14,4 @@ Agent Intents uses the following upstream projects. Installed packages retain th
 | [TapeOut](https://github.com/TapeOutProtocol/TAPs) | Circuit format and onchain evaluation |
 | [Shields.io](https://shields.io/) | README badges |
 
-The web UI uses Bricolage Grotesque and Geist through Google Fonts. The banner and architecture diagram depict Agent Intents.
+The web UI uses Bricolage Grotesque and Geist through Google Fonts. The banner and architecture diagram depict Routemill.

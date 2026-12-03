@@ -14,22 +14,26 @@ const configuration = deploymentSchema.extend({
   LIVE_BUYER_PRIVATE_KEY: privateKey,
   LIVE_AWARDER_PRIVATE_KEY: privateKey,
   LIVE_VERIFIER_PRIVATE_KEY: privateKey,
-  AGENT_INTENTS_STATE_DIR: z.string().min(1),
-  AGENT_INTENTS_SOLVERS_FILE: z.string().optional(),
+  ROUTEMILL_STATE_DIR: z.string().min(1),
+  ROUTEMILL_SOLVERS_FILE: z.string().optional(),
   WORKSPACE_ACCESS_TOKEN: z.string().regex(/^[\w-]{32,}$/),
 });
 const allowlistSchema = z.record(deploymentAddress, z.array(capabilitySchema).min(1))
   .refine((entries) => Object.values(entries).every((capabilities) => !capabilities.includes(invoiceCapability)));
 
 export async function loadLiveConfiguration(environment: NodeJS.ProcessEnv = process.env) {
-  const parsed = configuration.safeParse(environment);
+  const parsed = configuration.safeParse({
+    ...environment,
+    ROUTEMILL_STATE_DIR: environment.ROUTEMILL_STATE_DIR ?? environment.AGENT_INTENTS_STATE_DIR,
+    ROUTEMILL_SOLVERS_FILE: environment.ROUTEMILL_SOLVERS_FILE ?? environment.AGENT_INTENTS_SOLVERS_FILE,
+  });
   if (!parsed.success) {
     const keys = parsed.error.issues.map(({ path }) => path.join("."));
     throw new Error("Live workspace configuration is missing or invalid: " + keys.join(", ") + ".");
   }
   const config = parsed.data;
-  if (!config.AGENT_INTENTS_SOLVERS_FILE) return { config, allowlist: {} };
-  const allowlistPath = await realpath(config.AGENT_INTENTS_SOLVERS_FILE);
+  if (!config.ROUTEMILL_SOLVERS_FILE) return { config, allowlist: {} };
+  const allowlistPath = await realpath(config.ROUTEMILL_SOLVERS_FILE);
   if (isRepositoryPath(allowlistPath)) throw new Error("Keep the live solver allowlist outside the repository.");
   const allowlist = allowlistSchema.safeParse(JSON.parse(await readFile(allowlistPath, "utf8")));
   if (!allowlist.success) throw new Error("The solver allowlist must map wallet addresses to supported capabilities.");

@@ -1,8 +1,8 @@
 import { encodeAbiParameters, isAddressEqual, keccak256, parseAbi, parseEventLogs, toHex, zeroAddress } from "viem";
 import type { Abi, Address, Hex, TestClient, TransactionReceipt } from "viem";
-import { policyInput } from "../../agent-intents-tapeout/policy.ts";
-import type { buildAcceptancePolicy } from "../../agent-intents-tapeout/policy.ts";
-import { prepareTapeOutPublication } from "../../agent-intents-tapeout/publication.ts";
+import { policyInput } from "../../routemill-tapeout/policy.ts";
+import type { buildAcceptancePolicy } from "../../routemill-tapeout/policy.ts";
+import { prepareTapeOutPublication } from "../../routemill-tapeout/publication.ts";
 
 const bem = "0x60e62Efa9405d6873C5deaBD4E6CC91c25363952";
 const processor: Address = "0x3A49E01c0080FF9F99B5Df164e7ac27941836603";

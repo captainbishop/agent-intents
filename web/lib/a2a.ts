@@ -344,7 +344,7 @@ export function createA2aProvider(configuration: unknown, capabilities: Capabili
         text = "Rewrite the brief as the requested draft for its intended audience. Keep the supplied facts and follow the checklist. " +
           "Return only the draft, up to 400 characters.\n\n" + work.source + "\n\nChecklist\n" + work.checklist.join("\n");
       } else {
-        text = "Return one Agent Intents deliverable for this task as JSON. " +
+        text = "Return one Routemill deliverable for this task as JSON. " +
           'Use {"kind":"fields","fields":{...}}, {"kind":"program","instructions":[...]}, or ' +
           '{"kind":"report","rows":[{"label":"...","value":"..."}]}. ' + JSON.stringify(data);
       }

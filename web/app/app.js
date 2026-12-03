@@ -9,7 +9,7 @@ const agentDirectory = $("agent-directory");
 const agentEditor = $("agent-editor");
 const agentForm = $("agent-form");
 const registrySearch = $("registry-search");
-const buyerApi = document.querySelector('meta[name="agent-intents-buyer-api"]')?.content;
+const buyerApi = document.querySelector('meta[name="routemill-buyer-api"]')?.content;
 let buyerToken;
 let routePending = false;
 let proposal;
@@ -76,7 +76,9 @@ let jobStorage = buyerApi ? {
   setItem: (key, data) => { buyerJobs[key] = data; },
   removeItem: (key) => { delete buyerJobs[key]; },
 } : sessionStorage;
-let storagePrefix = "agent-intents.";
+const legacyStoragePrefix = "agent-intents.";
+const legacyReviewKey = legacyStoragePrefix + "review-key";
+let storagePrefix = "routemill.";
 const activeJobKey = () => storagePrefix + "active-job";
 const reviewKeyName = (id) => storagePrefix + "review-key." + id;
 const savedReviewKey = (id) => jobStorage.getItem(reviewKeyName(id));
@@ -1153,6 +1155,16 @@ function connectWorkspace(config) {
     if (!buyerApi) jobStorage = localStorage;
     storagePrefix += config.sessionId + ".";
   }
+  if (!buyerApi) {
+    const oldPrefix = legacyStoragePrefix + storagePrefix.slice("routemill.".length);
+    for (const key of Object.keys(jobStorage)) {
+      if (key === legacyReviewKey || !key.startsWith(oldPrefix)) continue;
+      const replacement = storagePrefix + key.slice(oldPrefix.length);
+      const value = jobStorage.getItem(key);
+      if (value !== null && jobStorage.getItem(replacement) === null) jobStorage.setItem(replacement, value);
+      jobStorage.removeItem(key);
+    }
+  }
   const categoryLabels = new Map(config.categories.map(({ id, label }) => [id, label]));
   definitions = new Map(config.catalog.map((definition) => [
     definition.id, definition.input === "brief" ? { title: categoryLabels.get(definition.category) } : definition,
@@ -1239,9 +1251,9 @@ function connectWorkspace(config) {
   renderHistory();
   const saved = jobStorage.getItem(activeJobKey());
   if (saved) {
-    const previousKey = jobStorage.getItem("agent-intents.review-key");
+    const previousKey = jobStorage.getItem(legacyReviewKey);
     if (previousKey && !savedReviewKey(saved)) jobStorage.setItem(reviewKeyName(saved), previousKey);
-    if (previousKey) jobStorage.removeItem("agent-intents.review-key");
+    if (previousKey) jobStorage.removeItem(legacyReviewKey);
     if (jobId.test(saved)) void openJob(saved);
   }
 }
@@ -1283,7 +1295,7 @@ if (buyerApi) {
     } catch (error) {
       buyerToken = undefined;
       setError(error.status === 401 ? "Check your buyer access token." :
-        "Couldn’t connect. Open the published TapeKit link and try again.", "buyer-access-error");
+        "Couldn’t reach the testnet workspace. Try again when it’s back online.", "buyer-access-error");
       token.focus();
     } finally {
       connect.disabled = false;
