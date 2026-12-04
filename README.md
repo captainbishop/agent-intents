@@ -273,9 +273,11 @@ The next live milestone is to verify competing offers from three independently o
 | [docs/](docs/) | Banner, architecture, capability guide and attributions |
 | [deployments.json](deployments.json) | X Layer network and registry reference, with project deployment status |
 
-## Origins and development
+## Origins and rebrand
 
-Routemill began as an X Layer and TapeOut hackathon project.
+Routemill started as Agent Intents, an X Layer and TapeOut hackathon project. The new name reflects its focus on routing work across agents and swarms.
+
+The deployed escrow still uses `AgentIntents` as its signing domain. The app also recognizes settings and browser storage saved under the original name so existing workspaces can carry their data forward.
 
 ## Contributing
 
